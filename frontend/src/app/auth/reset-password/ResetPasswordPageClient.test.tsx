@@ -23,11 +23,14 @@ function renderPage() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <ResetPasswordPageClient />
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <ResetPasswordPageClient />
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 function fill({ code = 'ABC123', password = 'secret1' } = {}) {
@@ -428,5 +431,37 @@ describe('ResetPasswordPageClient minor fixes', () => {
       'href',
       '/auth/forgot-password',
     );
+  });
+});
+
+describe('ResetPasswordPageClient session reset', () => {
+  it('clears the previous session cache before entering the app', async () => {
+    const { client } = renderPage();
+    client.setQueryData(['children'], [{ studentGuid: 'previous-parents-child' }]);
+    fill();
+    fireEvent.click(screen.getByTestId('reset-password-submit'));
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/'));
+
+    expect(client.getQueryData(['children'])).toBeUndefined();
+  });
+
+  it('does not clear the cache on the reset itself, which establishes no session', async () => {
+    // `resetMutation` changes the password in Mashov; only the `signInMutation`
+    // it chains into creates a session. A reset wired into the reset's own
+    // onSuccess would fire on the recovery-without-sign-in path too, where
+    // there is no new session to make room for.
+    completeRecovery.mockResolvedValue({ ok: true, username: null });
+    const { client } = renderPage();
+    client.setQueryData(['children'], [{ studentGuid: 'previous-parents-child' }]);
+    fill();
+    fireEvent.click(screen.getByTestId('reset-password-submit'));
+
+    await waitFor(() => expect(completeRecovery).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId('reset-password-success')).toBeInTheDocument());
+
+    expect(client.getQueryData(['children'])).toEqual([
+      { studentGuid: 'previous-parents-child' },
+    ]);
   });
 });

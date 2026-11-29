@@ -501,3 +501,63 @@ describe('SignInPageClient existing-session bounce', () => {
     await waitFor(() => expect(push).toHaveBeenCalledWith('/'));
   });
 });
+
+describe('SignInPageClient session reset', () => {
+  /**
+   * The QueryClient is a module singleton in the real app (`providers.tsx`),
+   * so it survives the client-side navigation out of this page. Without a
+   * reset, Home renders the PREVIOUS parent's children and dashboard, all
+   * still inside their staleTime.
+   */
+  it('clears the previous session cache before entering the app', async () => {
+    login.mockResolvedValue({ ok: true, isFirstLogin: false });
+    const { client } = renderPage();
+    client.setQueryData(['children'], [{ studentGuid: 'previous-parents-child' }]);
+    client.setQueryData(['dashboard'], { items: ['previous'] });
+
+    await submitSignIn();
+    await waitFor(() => expect(push).toHaveBeenCalled());
+
+    expect(client.getQueryData(['children'])).toBeUndefined();
+    expect(client.getQueryData(['dashboard'])).toBeUndefined();
+  });
+
+  it('clears the cache before the push, so the destination never reads the old session', async () => {
+    login.mockResolvedValue({ ok: true, isFirstLogin: false });
+    const { client } = renderPage();
+    client.setQueryData(['children'], [{ studentGuid: 'previous-parents-child' }]);
+    // Sampled AT the moment of navigation: ordering is the whole guarantee,
+    // and a reset that ran after the push would still pass the test above.
+    let childrenAtPush: unknown = 'not-navigated';
+    push.mockImplementation(() => {
+      childrenAtPush = client.getQueryData(['children']);
+    });
+
+    await submitSignIn();
+    await waitFor(() => expect(push).toHaveBeenCalled());
+
+    expect(childrenAtPush).toBeUndefined();
+  });
+
+  it('keeps the school directory so the form does not blank while navigating', async () => {
+    login.mockResolvedValue({ ok: true, isFirstLogin: false });
+    const { client } = renderPage();
+
+    await submitSignIn();
+    await waitFor(() => expect(push).toHaveBeenCalled());
+
+    expect(client.getQueryData(['schools'])).toEqual([SCHOOL]);
+  });
+
+  it('does not clear the cache on the resume path, which seeds the user it would delete', async () => {
+    // The resume effect CONTINUES an existing session: it writes ['me'] and
+    // then replaces. A reset wired into that path would delete its own seed.
+    nav.search = 'next=%2Finbox';
+    getMeOrNull.mockResolvedValue({ id: 'u1', name: 'parent' });
+    const { client } = renderPage();
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/inbox'));
+
+    expect(client.getQueryData(['me'])).toEqual({ id: 'u1', name: 'parent' });
+  });
+});

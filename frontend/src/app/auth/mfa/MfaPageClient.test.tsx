@@ -23,11 +23,14 @@ function renderPage() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <MfaPageClient />
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <MfaPageClient />
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 function fill({
@@ -219,5 +222,18 @@ describe('MfaPageClient review fixes', () => {
 
     expect(await screen.findByTestId('mfa-submit')).toBeInTheDocument();
     expect(screen.queryByTestId('mfa-start-again')).toBeNull();
+  });
+});
+
+describe('MfaPageClient session reset', () => {
+  it('clears the previous session cache before entering the app', async () => {
+    const { client } = renderPage();
+    client.setQueryData(['children'], [{ studentGuid: 'previous-parents-child' }]);
+    fill({ username: '303977367' });
+    fireEvent.click(screen.getByTestId('mfa-submit'));
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/'));
+
+    expect(client.getQueryData(['children'])).toBeUndefined();
   });
 });
