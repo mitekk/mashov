@@ -44,7 +44,6 @@ export function useSyncRefresh() {
       // Keep mutation pending until active queries have been invalidated and refetched.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-        queryClient.invalidateQueries({ queryKey: ['feed'] }),
         queryClient.invalidateQueries({ queryKey: ['source-health'] }),
       ]);
     },

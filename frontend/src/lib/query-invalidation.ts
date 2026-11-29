@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { allContentQueryFamilies, familyMatcher } from './data-version-map';
 
 /**
  * Every query whose answer depends on which schools a household has.
@@ -13,13 +14,42 @@ const HOUSEHOLD_SCOPED_KEYS = [
   'school-links',
   'children',
   'dashboard',
-  'feed',
   'conversations',
   'mail-summary',
   'source-health',
   'profile',
   'sync-status',
 ] as const;
+
+/**
+ * Query roots that are the same for every visitor, so a new session inherits
+ * them rather than refetching them.
+ *
+ * `['schools']` is the public school directory. It is also ACTIVE on the page
+ * doing the reset -- the sign-in form's own autocomplete reads it -- so
+ * dropping it would blank the control the parent is still looking at while the
+ * navigation happens.
+ */
+const SESSION_AGNOSTIC_ROOTS = ['schools'] as const;
+
+/**
+ * Whether this key belongs to ONE child rather than to the household.
+ *
+ * The per-child cache uses two shapes and the obvious predicate only covers
+ * one of them. `['child-grades', guid]` and friends carry the `child-` prefix;
+ * `useStudentReleases` and `useSchoolActivities` key on
+ * `['child', guid, '<leaf>']` and `useChild` on `['child', guid]`, none of
+ * which start with `child-`. A predicate written as `startsWith('child-')`
+ * therefore left a departed child's releases and activities readable in the
+ * cache after a school unlink.
+ */
+export function isChildScopedQueryKey(queryKey: readonly unknown[]): boolean {
+  const first = queryKey[0];
+  if (typeof first !== 'string') return false;
+  // `startsWith('child')` alone would be worse: it also eats ['children'],
+  // a household-level list that is invalidated, not removed.
+  return first === 'child' || first.startsWith('child-');
+}
 
 export function invalidateHouseholdScopedQueries(queryClient: QueryClient): void {
   for (const key of HOUSEHOLD_SCOPED_KEYS) {
@@ -31,9 +61,59 @@ export function invalidateHouseholdScopedQueries(queryClient: QueryClient): void
   // the key would only fragment the cache. That makes predicate removal the
   // only way to reach them, and it is cheap: there are a handful per child.
   queryClient.removeQueries({
+    predicate: (query) => isChildScopedQueryKey(query.queryKey),
+  });
+}
+
+/**
+ * Mark everything a sync can have changed as stale, after one has finished.
+ *
+ * Built from `SOURCE_QUERY_FAMILIES` rather than from a hand-written list,
+ * which is what kept the five hand-rolled copies of this list drifting apart:
+ * `useSyncRefresh` invalidated three keys (one of them dead), `/auth/syncing`
+ * invalidated none, and `useFeedBulkActions` omitted notices and grades.
+ *
+ * Awaiting it is cheaper than the family count suggests. `invalidateQueries`
+ * only REFETCHES queries with an active observer; an unmounted family is
+ * merely marked stale and will refetch when something mounts it. On Home the
+ * awaited set is a handful of requests, not one per family -- which is what
+ * lets the refresh button hold its spinner until the screen is actually right.
+ */
+export async function invalidateAllHouseholdContent(queryClient: QueryClient): Promise<void> {
+  await Promise.all(
+    allContentQueryFamilies().map((family) =>
+      queryClient.invalidateQueries(familyMatcher(family)),
+    ),
+  );
+}
+
+/**
+ * Drop the previous session's data when a new one begins.
+ *
+ * The QueryClient is a module singleton (`app/providers.tsx`), so it survives
+ * client-side navigation: without this, signing in lands on a Home rendered
+ * from the PREVIOUS parent's `['dashboard']`, `['children']` and `['child-*']`
+ * entries, all still inside their staleTime. The 401 path never needed it --
+ * `handle401Redirect` is a hard navigation -- and `useSignOut` clears.
+ *
+ * `removeQueries`, and neither of its neighbours:
+ *
+ * - `clear()` also empties the MUTATION cache, where `useSyncRefresh` keeps
+ *   the shared pending state that stops two concurrent household syncs. It
+ *   would also take `['schools']`.
+ * - `resetQueries()` refetches every active query, and the active queries at
+ *   this instant belong to the session being left behind -- a burst of
+ *   pointless requests against a cookie that may already be dead.
+ *
+ * Removal is exact: the destination mounts cold and shows the loading states
+ * it already has.
+ */
+export function resetSessionCache(queryClient: QueryClient): void {
+  const keep = new Set<string>(SESSION_AGNOSTIC_ROOTS);
+  queryClient.removeQueries({
     predicate: (query) => {
       const first = query.queryKey[0];
-      return typeof first === 'string' && first.startsWith('child-');
+      return typeof first !== 'string' || !keep.has(first);
     },
   });
 }
