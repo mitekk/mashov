@@ -200,21 +200,17 @@ function InboxPageContent() {
         header's now, and so are the title and the unread badge -- the filter
         group has the row to itself.
 
-        The title here is `sr-only` (`position: absolute`), so the filter group
-        is the only in-flow child. `justify-start` pins it to main-start -- the
-        right edge in RTL -- which is the same inline-start edge as the
-        `SchoolFilterChips` rail below it (`.rail-bleed` negates and re-applies
-        `.page-shell`'s padding exactly) and the `.measure` message list below
-        that (`max-w-3xl` with no `mx-auto`). All three read as one column.
-        `.page-header` is `justify-between`, which would resolve a lone child to
-        main-start anyway; stating `justify-start` keeps the row correct if a
-        second child is ever added back.
+        `justify-end` is load-bearing now that the title is `sr-only`:
+        `.page-header` is `justify-between`, `sr-only` is `position: absolute`,
+        and a single in-flow child under `justify-between` resolves to
+        main-start -- which in RTL is the right edge, where the title used to
+        be. This keeps the filters where they have always been.
       */}
-      <header className="page-header items-center justify-start">
+      <header className="page-header items-center justify-end">
         {/* Visible title lives in the app header; see AppHeader. */}
         <h1 className="sr-only">דואר</h1>
 
-        <div className="flex flex-wrap items-center justify-start gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {/* Filter toggle */}
           <div className="flex overflow-hidden rounded-xl border border-border/80 bg-card text-sm shadow-sm">
             <button
