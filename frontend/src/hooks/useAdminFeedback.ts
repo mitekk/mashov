@@ -19,6 +19,14 @@ export function useAdminFeedbackList(filter: AdminFeedbackFilter, page = 1) {
     queryKey: ['admin-feedback', filter, page],
     queryFn: () => fetchAdminFeedback(filter, page),
     staleTime: 15_000,
+    // The global default is `false`, because `DataVersionWatcher` is the
+    // focus-driven revalidation path for everything a sync writes. This is not
+    // one of those: nothing Mashov syncs writes these rows -- parents do,
+    // through our own API -- so the root is in `UNVERSIONED_QUERY_ROOTS` and no
+    // source timestamp will ever move for it. Without asking here, an operator
+    // with the queue parked in a tab would read stale rows until they
+    // navigated. The 15s staleTime still bounds the cost.
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -35,6 +43,8 @@ export function useAdminFeedbackDetail(id: string) {
     queryFn: () => fetchAdminFeedbackDetail(id),
     enabled: id.length > 0,
     staleTime: 0,
+    // See the list query above: the probe does not govern this root either.
+    refetchOnWindowFocus: true,
   });
 }
 

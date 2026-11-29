@@ -12,6 +12,12 @@ vi.mock('@/api/client', async () => {
   return { ...actual, apiFetch: (...args: unknown[]) => apiFetch(...args) };
 });
 
+const getMe = vi.fn();
+vi.mock('@/api/auth', () => ({
+  getMe: (...args: unknown[]) => getMe(...args),
+  signOut: vi.fn(),
+}));
+
 const push = vi.fn();
 const replace = vi.fn();
 vi.mock('next/navigation', () => ({
@@ -19,10 +25,20 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(''),
 }));
 
-const { useDataVersionWatcher, DATA_VERSION_THROTTLE_MS } = await import('./useDataVersion');
+const {
+  useDataVersionWatcher,
+  DATA_VERSION_THROTTLE_MS,
+  DATA_VERSION_POLL_MS,
+  DATA_VERSION_REFRESHING_POLL_MS,
+} = await import('./useDataVersion');
+const { useMe } = await import('./useAuth');
 
-function answer(sources: Record<string, string | null>, version: string): DataVersion {
-  return { sources, version, refreshing: false, connectionCount: 1 };
+function answer(
+  sources: Record<string, string | null>,
+  version: string,
+  refreshing = false,
+): DataVersion {
+  return { sources, version, refreshing, connectionCount: 1 };
 }
 
 const T0 = '2026-11-29T08:00:00.000Z';
@@ -31,6 +47,12 @@ const T1 = '2026-11-29T09:00:00.000Z';
 function Watcher() {
   useDataVersionWatcher();
   return null;
+}
+
+/** Stands in for `AppHeader`, the app's one real `useMe()` consumer. */
+function Header() {
+  const { status } = useMe();
+  return <span data-testid="header-status">{status}</span>;
 }
 
 /** Counts every refetch of one content family, so "nothing moved" is provable. */
@@ -436,5 +458,150 @@ describe('useDataVersionWatcher', () => {
     });
 
     expect(calls.grades).toBe(1);
+  });
+
+  it('leaves the shared user query refetchable, rather than clobbering its queryFn', async () => {
+    // The session gate must not put a SECOND observer on ['me']. TanStack
+    // shares one Query's options across every observer of a key, and the last
+    // one to render wins -- so a `queryFn: skipToken` observer turns the real
+    // `useMe` query's own fetch into `Missing queryFn`. Every
+    // `invalidateQueries(['me'])` in the app then fails silently instead of
+    // refetching: the probe's own `students`/`user_details` invalidation, the
+    // post-sync one, and the pre-existing school link/unlink one.
+    //
+    // Mounted with a REAL `useMe()`, because that is the only configuration
+    // that shows it: every other test in this file builds its own client.
+    getMe.mockResolvedValue({ mashovUserId: 'u1', username: 'p', displayName: 'הורה', schools: [] });
+    apiFetch.mockResolvedValue(answer({ grades: T0 }, 'v1-aaa'));
+    const client = makeClient();
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+        <Header />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(getMe).toHaveBeenCalledTimes(1));
+    await settle();
+
+    // Force a WATCHER-ONLY re-render first. The clobber is render-order
+    // dependent -- whichever observer calls `setOptions` last owns the shared
+    // query -- and a probe answer re-renders the watcher alone, which is
+    // exactly what happens in the app every 30 seconds.
+    await act(async () => {
+      await client.refetchQueries({ queryKey: DATA_VERSION_QUERY_KEY });
+    });
+    await settle();
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['me'] });
+    });
+    await settle();
+
+    expect(getMe).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(['me'])?.status).toBe('success');
+  });
+
+  it('adds no observer of its own to the shared user query', () => {
+    // The order-independent form of the test above, and the one that will keep
+    // failing if somebody reintroduces a `useQuery({ queryKey: ['me'] })` here:
+    // the gate must read the cache, not subscribe as a query.
+    apiFetch.mockResolvedValue(answer({ grades: T0 }, 'v1-aaa'));
+    const client = makeClient();
+    client.setQueryData(['me'], { id: 'u1' });
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+      </QueryClientProvider>,
+    );
+
+    const me = client.getQueryCache().find({ queryKey: ['me'] });
+    expect(me?.observers ?? []).toHaveLength(0);
+  });
+
+  it('still issues no request of its own to learn there is a session', async () => {
+    // The gate reads the cache. It must never become a request, or it becomes
+    // the thing that can 401 on an auth page.
+    apiFetch.mockResolvedValue(answer({ grades: T0 }, 'v1-aaa'));
+    const client = makeClient();
+    client.setQueryData(['me'], { id: 'u1' });
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+
+    expect(getMe).not.toHaveBeenCalled();
+    expect(apiFetch).toHaveBeenCalledWith('/sync/data-version', expect.anything());
+  });
+
+  it('starts probing as soon as a session lands in the cache', async () => {
+    // The gate is reactive: the watcher mounts before `useMe` has answered, so
+    // a gate that only read the cache once would never start.
+    apiFetch.mockResolvedValue(answer({ grades: T0 }, 'v1-aaa'));
+    const client = makeClient();
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+      </QueryClientProvider>,
+    );
+    await settle();
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    await act(async () => {
+      client.setQueryData(['me'], { id: 'u1' });
+    });
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+  });
+
+  it('polls faster while the server says a refresh is in flight', async () => {
+    // The hole version-only polling leaves: a tab that focuses MID-refresh
+    // sees an unchanged map, concludes nothing changed, and goes quiet -- and
+    // the refresh then lands with nobody watching. `refreshing` is the
+    // keep-looking hint that closes it, and a field nothing reads would not
+    // close anything.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiFetch.mockResolvedValue(answer({ grades: T0 }, 'v1-aaa', true));
+    const client = withSession(makeClient());
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+    await settle();
+
+    await act(async () => {
+      vi.advanceTimersByTime(DATA_VERSION_REFRESHING_POLL_MS + 500);
+    });
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    expect(DATA_VERSION_REFRESHING_POLL_MS).toBeLessThan(DATA_VERSION_POLL_MS);
+  });
+
+  it('returns to the slow poll once the refresh has settled', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiFetch.mockResolvedValue(answer({ grades: T0 }, 'v1-aaa', false));
+    const client = withSession(makeClient());
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+    await settle();
+
+    await act(async () => {
+      vi.advanceTimersByTime(DATA_VERSION_REFRESHING_POLL_MS + 500);
+    });
+
+    expect(apiFetch).toHaveBeenCalledTimes(1);
   });
 });

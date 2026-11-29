@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchDataVersion } from '@/api/sync';
 import type { DataVersion } from '@/types/api';
 import {
@@ -33,6 +33,18 @@ export const DATA_VERSION_THROTTLE_MS = 30_000;
 /** Matches `useDashboard`'s existing cadence rather than inventing a second one. */
 export const DATA_VERSION_POLL_MS = 300_000;
 
+/**
+ * The cadence while the server reports a refresh in flight.
+ *
+ * This is what makes `refreshing` worth asking for. Version-only polling has a
+ * hole: a tab that focuses MID-refresh sees an unchanged map, concludes
+ * nothing has changed, and goes quiet for five minutes -- and the refresh then
+ * lands with nobody watching. 5s matches `/auth/syncing`'s own order of
+ * magnitude, and it applies only while a refresh is actually running, so it
+ * costs nothing the rest of the time.
+ */
+export const DATA_VERSION_REFRESHING_POLL_MS = 5_000;
+
 /** The sentinel the backend returns when it could not read `sync_run`. */
 const UNAVAILABLE_VERSION = 'v1-unavailable';
 
@@ -50,18 +62,35 @@ function isUsableAnswer(data: DataVersion | null | undefined): data is DataVersi
 /**
  * Is there a session, judged by a CACHE READ and nothing else.
  *
- * `queryFn: skipToken` makes this a reactive subscription to the `['me']`
- * entry that `AppHeader`'s own `useMe()` populates. It issues zero requests,
- * so it can never produce a 401.
+ * A subscription to the query cache, NOT a query. Both halves of that matter:
  *
- * Deliberately NOT `useMe()`: mounting that app-wide is the recorded hazard
- * verbatim -- `useMe`'s own queryFn pushes to /auth/sign-in on a 401, and
+ * - **Not a query.** `useQuery({ queryKey: ['me'], queryFn: skipToken })` was
+ *   the obvious way to write this and it is actively harmful: TanStack shares
+ *   ONE `Query`'s options across every observer of a key, and the last
+ *   observer to render owns them. Since this watcher re-renders on every probe
+ *   answer, its `skipToken` would overwrite the real `useMe` query's own
+ *   `queryFn` -- and `invalidateQueries` fetches through the QUERY's options,
+ *   not the caller's. Every `invalidateQueries(['me'])` in the app then fails
+ *   with `Missing queryFn` instead of refetching: this feature's own
+ *   roster revalidation, and the pre-existing school link/unlink path.
+ * - **Reactive.** The watcher mounts before `useMe` has answered, so a gate
+ *   that read the cache once would never start probing at all.
+ *
+ * Deliberately NOT `useMe()` either: mounting that app-wide is the recorded
+ * hazard verbatim -- its queryFn pushes to /auth/sign-in on a 401, and
  * `Providers` wraps the auth pages too, so a watcher built on it would eject a
- * parent in the middle of signing in.
+ * parent in the middle of signing in. This issues no request at all.
  */
 export function useSessionPresence(): boolean {
-  const { data } = useQuery({ queryKey: ['me'], queryFn: skipToken });
-  return data !== undefined;
+  const queryClient = useQueryClient();
+  const cache = queryClient.getQueryCache();
+
+  return useSyncExternalStore(
+    useCallback((onChange: () => void) => cache.subscribe(() => onChange()), [cache]),
+    () => queryClient.getQueryData(['me']) !== undefined,
+    // The server render has no cache to read, and the probe is client-only.
+    () => false,
+  );
 }
 
 /**
@@ -89,7 +118,11 @@ export function useDataVersionWatcher(): void {
     staleTime: DATA_VERSION_THROTTLE_MS,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
-    refetchInterval: DATA_VERSION_POLL_MS,
+    // Faster while a refresh is in flight; see DATA_VERSION_REFRESHING_POLL_MS.
+    // `refetchInterval` ignores `staleTime`, so the 30s focus floor does not
+    // hold this back.
+    refetchInterval: ({ state }) =>
+      state.data?.refreshing ? DATA_VERSION_REFRESHING_POLL_MS : DATA_VERSION_POLL_MS,
     // A hidden tab costs nothing: the focus refetch covers coming back to it.
     refetchIntervalInBackground: false,
     // Overriding the global `retry: 2`. Two retries only triple the cost of a

@@ -166,12 +166,24 @@ screen, where a `sync_run` read per poll is exactly the cost ADR-0028 removed.
 
 Not an ADR-sized decision, recorded here only because it is adjacent. `grades`
 and `message_board` were added to the existing `login` set rather than to a new
-`refresh` set: `login` has exactly one producer, and the first-login screen has
-no separate backend entrypoint — it calls the same `POST /sync/refresh`. A
-`refresh` set would leave `login` with zero producers, and splitting the two
-would mean a client-controlled cost knob (`?set=`) on a throttled POST. The
-parameter change itself lives in `docs/api-contract.md` and in the policy-row
-comments.
+`refresh` set.
+
+The set has **two** producers, and both want the same thing: `POST
+/sync/refresh` (which is also what the first-login screen calls — it has no
+backend entrypoint of its own) and `SchoolLinksService`'s fire-and-forget
+refresh when a school is linked. "Every fast-moving source a page reads from
+our own tables" is the right content for both, so splitting them would buy
+nothing, and would mean either a client-controlled cost knob (`?set=`) on a
+throttled POST or a second set differing from the first by two rows.
+
+The add-school path therefore gains the same two sources, which is wanted: a
+newly linked school has marks and notices before the parent lands on
+`/children` and opens those tabs. The cost is the same two upstream GETs per
+child, inside a refresh that already runs its non-roster tasks under one
+`Promise.all`.
+
+The parameter change itself lives in `docs/api-contract.md` and in the
+policy-row comments.
 
 ## Consequences
 

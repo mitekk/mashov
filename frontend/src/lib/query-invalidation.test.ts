@@ -181,6 +181,18 @@ describe('resetSessionCache', () => {
     expect(cached(['schools'])).toEqual([{ id: 's1', name: 'school' }]);
   });
 
+  it("keeps the sign-in page's own session probe", () => {
+    // Page-local control state, and removing it revives it: the next render
+    // rebuilds the query, the still-mounted probe refetches, finds the session
+    // login just created, and navigates to `next` -- pulling a first-login
+    // parent off /auth/syncing. See RESET_EXEMPT_ROOTS.
+    queryClient.setQueryData(['sign-in-session-probe'], null);
+
+    resetSessionCache(queryClient);
+
+    expect(queryClient.getQueryCache().find({ queryKey: ['sign-in-session-probe'] })).toBeDefined();
+  });
+
   it('keeps the mutation cache, so a shared sync pending state survives', () => {
     // `queryClient.clear()` would empty this. `useSyncRefresh` reads its
     // pending state from the mutation cache via `useIsMutating`, which is what

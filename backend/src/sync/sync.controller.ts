@@ -196,12 +196,13 @@ export class SyncController {
         results.push(
           await this.syncService.refreshAll({
             connectionId: connection.id,
-            // Every page-visible source: everything a page reads from our own
-            // tables. Deliberately NOT the full set -- `timetable`, `bells`,
-            // `groups`, `lessons_count` and `user_details` all carry a 7-day
-            // TTL and are left to `SyncOnReadService`, which fetches them on
-            // first view. Putting a weekly-cadence fetch behind a button a
-            // parent can press five times a minute buys nothing.
+            // Every FAST-MOVING page-visible source: the ones a page reads
+            // from our own tables whose TTL is under a day. `timetable`,
+            // `bells`, `groups`, `lessons_count` and `user_details` are page
+            // reads too, but all five carry a 7-day TTL and are left to
+            // `SyncOnReadService`, which fetches them on first view. Putting a
+            // weekly-cadence fetch behind a button a parent can press five
+            // times a minute buys nothing.
             taskSet: 'login',
             // A person asked for this. A TTL-respecting refresh would do
             // nothing when the data is already fresh, and they would watch a

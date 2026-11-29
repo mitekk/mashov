@@ -175,9 +175,11 @@ describe('SOURCE_POLICY', () => {
     }
   });
 
-  it('puts every page-visible source in the login set', () => {
-    // Everything a page reads from OUR tables, plus achvas, which classifies
-    // behaviour rows at sync time rather than at read time.
+  it('puts every fast-moving page-visible source in the login set', () => {
+    // Everything a page reads from OUR tables whose TTL is under a day, plus
+    // achvas, which classifies behaviour rows at sync time rather than at read
+    // time. The five 7-day sources are page reads as well; the test below is
+    // what pins them OUT, and the distinction is TTL, not visibility.
     //
     // Exact, deliberately not `toContain`: this assertion is the lock on the
     // set's contents, and `login` is also what the manual refresh button runs.

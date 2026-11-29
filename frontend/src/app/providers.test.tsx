@@ -63,17 +63,29 @@ describe('Providers', () => {
     expect(watcherMounts).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves window-focus revalidation to the probe alone', () => {
-    // The invariant, not a convention: `refetchOnWindowFocus: true` may appear
-    // in exactly ONE file. The global default was `true` and inert only by
-    // accident -- every query happened to carry a `staleTime` -- so the next
-    // hook written without one would have become a second, untargeted
-    // revalidation path racing the probe.
+  it('leaves window-focus revalidation to the probe, except where the probe cannot reach', () => {
+    // An allow-list, not a single file, and not a convention: a hook may opt
+    // back in only if `DataVersionWatcher` genuinely cannot revalidate it,
+    // and the list is what forces that case to be argued rather than assumed.
+    //
+    // `useDataVersion` is the probe itself. `useAdminFeedback`'s two roots are
+    // in `UNVERSIONED_QUERY_ROOTS`: nothing a sync writes touches those rows,
+    // so no source timestamp will ever move for them.
+    //
+    // Why the list exists at all: the global default used to be `true`, and
+    // the reason it looked harmless was wrong. It was not that every query
+    // carried a long `staleTime` -- `admin-feedback-detail` and `conversation`
+    // are `staleTime: 0` -- but that the three queries it did reach were ones
+    // where refetching on focus was wanted. Flipping the default without this
+    // list silently took that behaviour away from the admin surface.
+    const ALLOWED = ['hooks/useAdminFeedback.ts', 'hooks/useDataVersion.ts'];
+
     const offenders = sourceFiles()
       .filter((file) => readFileSync(file, 'utf8').includes('refetchOnWindowFocus: true'))
-      .map((file) => relative(SRC, file));
+      .map((file) => relative(SRC, file))
+      .sort();
 
-    expect(offenders).toEqual(['hooks/useDataVersion.ts']);
+    expect(offenders).toEqual(ALLOWED);
   });
 
   it('turns the global focus default off', () => {

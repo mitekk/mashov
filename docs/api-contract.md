@@ -481,14 +481,15 @@ requests. See [ADR-0048](adr/0048-staleness-is-revalidated-against-a-server-data
 
 ### `POST /api/v1/sync/refresh` — the task set it runs
 
-The manual refresh runs the **`login`** task set: every source a page reads from our own tables
-(`students`, `homework`, `behavior`, `mail_inbox`, `mail_counts`, `achvas`, `grades`,
-`message_board`). `grades` and `message_board` were added with the staleness work — without them
+The manual refresh runs the **`login`** task set: every *fast-moving* source a page reads from
+our own tables — the ones whose TTL is under a day (`students`, `homework`, `behavior`,
+`mail_inbox`, `mail_counts`, `achvas`, `grades`, `message_board`). `SchoolLinksService` runs the
+same set when a school is linked; those are the set's only two producers. `grades` and `message_board` were added with the staleness work — without them
 רענן נתונים genuinely could not bring in a new mark or a new notice, and waited out
 `SyncOnReadService`'s 6h/12h TTL instead.
 
-`timetable`, `bells`, `groups`, `lessons_count` and `user_details` stay out by design: all five
-carry a 7-day TTL and the refresh runs with `respectTtl: false`, so including them would put a
+`timetable`, `bells`, `groups`, `lessons_count` and `user_details` are page reads too, but stay
+out by design: all five carry a 7-day TTL and the refresh runs with `respectTtl: false`, so including them would put a
 weekly-cadence upstream fetch behind a button a parent can press five times a minute.
 `SyncOnReadService` fetches them on first view. `releases` and `schoolActivities` stay out too —
 the pages that show them read **live** from Mashov, not from the tables those tasks fill.

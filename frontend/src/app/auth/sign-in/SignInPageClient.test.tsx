@@ -560,4 +560,41 @@ describe('SignInPageClient session reset', () => {
 
     expect(client.getQueryData(['me'])).toEqual({ id: 'u1', name: 'parent' });
   });
+
+  it('does not let the resume probe pull a first-login parent off the sync screen', async () => {
+    // `removeQueries` does not disturb a mounted observer, but the NEXT render
+    // rebuilds the removed query -- and the login mutation's own state change
+    // is that render. The resume probe is still mounted and `enabled` on this
+    // path, so it refetches, and this time there IS a session: its effect then
+    // `replace`s to `next`, racing the push to /auth/syncing.
+    //
+    // A first-login parent would skip the first-sync screen entirely -- and
+    // with it ADR-0028's three exits and its 120s cap -- landing on an empty
+    // inbox.
+    nav.search = 'next=%2Finbox';
+    getMeOrNull.mockResolvedValueOnce(null).mockResolvedValue({ id: 'u1', name: 'parent' });
+    login.mockResolvedValue({ ok: true, isFirstLogin: true });
+    renderPage();
+
+    await submitSignIn();
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/auth/syncing'));
+    // Long enough for a revived probe to answer and its effect to fire.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('does not re-probe for a session it has just created', async () => {
+    nav.search = 'next=%2Finbox';
+    getMeOrNull.mockResolvedValue(null);
+    login.mockResolvedValue({ ok: true, isFirstLogin: false });
+    renderPage();
+    await waitFor(() => expect(getMeOrNull).toHaveBeenCalledTimes(1));
+
+    await submitSignIn();
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(getMeOrNull).toHaveBeenCalledTimes(1);
+  });
 });

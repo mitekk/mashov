@@ -22,15 +22,22 @@ const HOUSEHOLD_SCOPED_KEYS = [
 ] as const;
 
 /**
- * Query roots that are the same for every visitor, so a new session inherits
- * them rather than refetching them.
+ * Query roots the session reset leaves alone, and why each one.
  *
- * `['schools']` is the public school directory. It is also ACTIVE on the page
- * doing the reset -- the sign-in form's own autocomplete reads it -- so
- * dropping it would blank the control the parent is still looking at while the
- * navigation happens.
+ * - `schools` is the public school directory: identical for every visitor, not
+ *   household data, and ACTIVE on the page doing the reset -- the sign-in
+ *   form's own autocomplete reads it -- so dropping it would blank the control
+ *   the parent is still looking at while the navigation happens.
+ * - `sign-in-session-probe` is page-local CONTROL state, not data: it answers
+ *   "was I already signed in?" for the page that is about to unmount. Removing
+ *   it is worse than useless. `removeQueries` does not disturb a mounted
+ *   observer, but the next render rebuilds the query -- and the login
+ *   mutation's own state change IS that render -- so the still-`enabled` probe
+ *   refetches, now finds the session login just created, and its effect
+ *   `replace`s to `next`. A first-login parent would be pulled straight off
+ *   /auth/syncing, skipping the first sync and ADR-0028's exits with it.
  */
-const SESSION_AGNOSTIC_ROOTS = ['schools'] as const;
+const RESET_EXEMPT_ROOTS = ['schools', 'sign-in-session-probe'] as const;
 
 /**
  * Whether this key belongs to ONE child rather than to the household.
@@ -109,7 +116,7 @@ export async function invalidateAllHouseholdContent(queryClient: QueryClient): P
  * it already has.
  */
 export function resetSessionCache(queryClient: QueryClient): void {
-  const keep = new Set<string>(SESSION_AGNOSTIC_ROOTS);
+  const keep = new Set<string>(RESET_EXEMPT_ROOTS);
   queryClient.removeQueries({
     predicate: (query) => {
       const first = query.queryKey[0];

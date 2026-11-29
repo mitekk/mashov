@@ -13,18 +13,20 @@ function makeQueryClient(): QueryClient {
         retry: 2,
         retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
         /**
-         * `DataVersionWatcher` is the ONLY focus-driven revalidation path.
+         * Focus revalidation is opt-in, and `DataVersionWatcher` is the path
+         * for everything a sync writes.
          *
-         * This default used to be `true`, and it was inert only by accident:
-         * every query happens to carry a `staleTime`, and TanStack skips a
-         * focus refetch of a query that is still fresh. The next hook written
-         * without one would have silently become a second, untargeted
-         * revalidation path racing the probe -- N content requests per tab
-         * switch, which is the storm those staleTimes exist to prevent.
+         * This default used to be `true`, which made every query with a short
+         * `staleTime` a second, untargeted revalidation path -- N content
+         * requests per tab switch, which is the storm the per-query staleTimes
+         * exist to prevent, and a race against the probe for the same data.
          *
-         * `false` here with `true` on the probe alone makes that an invariant
-         * rather than a convention, and `providers.test.tsx` asserts the
-         * string appears in exactly one file. See ADR-0048.
+         * `false` here turns that into a decision each hook has to make, and
+         * `providers.test.tsx` holds the allow-list of hooks that opted back
+         * in, each for a reason the probe cannot cover. Note that the default
+         * was NOT inert before: `admin-feedback-detail` and `conversation` are
+         * `staleTime: 0`, so they really were refetching on focus. The admin
+         * hooks therefore ask for it explicitly now. See ADR-0048.
          */
         refetchOnWindowFocus: false,
       },

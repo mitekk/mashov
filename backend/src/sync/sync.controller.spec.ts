@@ -855,9 +855,13 @@ describe('SyncController.getDataVersion', () => {
     expect(response.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
   });
 
-  it('does not leak a student guid in any key', async () => {
-    // Written against the policy table rather than a literal list, so it
-    // cannot rot as sources come and go.
+  it("passes the service's keys through without widening them", async () => {
+    // NOT the privacy assertion -- it cannot be, at this layer: the keys here
+    // come from this spec's own mock. What it pins is that the handler returns
+    // the service's map untouched rather than decorating it with anything
+    // request-scoped. The real guarantee is asserted where the folding
+    // happens: `data-version.service.spec.ts`'s "never reports a student guid
+    // in any key", and the two-household integration suite.
     const known = new Set(SOURCE_POLICY.map((policy) => policy.source));
     const { controller } = makeController({ ok: false, reason: 'missing' });
 
