@@ -180,13 +180,11 @@ test.describe('A new session never reads the previous one', () => {
     await page.waitForURL((url) => url.pathname === '/');
     await expect(stale.childCard(GUID_A)).toBeVisible({ timeout: 15_000 });
 
-    await stale.openGrades(GUID_A);
+    await stale.openGradesByClicking(GUID_A);
     await expect(stale.gradeItem(GRADE_A.id)).toBeVisible();
 
     // Back to the form the way a back button does it: one document, one
     // QueryClient, A's data still in it.
-    await page.goto('/');
-    await expect(stale.childCard(GUID_A)).toBeVisible();
     await stale.goBackToSignIn();
 
     // Parent B signs in.
@@ -199,7 +197,7 @@ test.describe('A new session never reads the previous one', () => {
     await expect(stale.childCard(GUID_B)).toBeVisible({ timeout: 15_000 });
     await expect(stale.childCard(GUID_A)).toHaveCount(0);
 
-    await stale.openGrades(GUID_B);
+    await stale.openGradesByClicking(GUID_B);
     await expect(stale.gradeItem(GRADE_B.id)).toBeVisible();
     await expect(stale.gradeItem(GRADE_A.id)).toHaveCount(0);
   });
