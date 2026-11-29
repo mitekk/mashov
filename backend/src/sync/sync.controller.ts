@@ -3,6 +3,7 @@ import {
   Logger,
   Post,
   Get,
+  Res,
   HttpCode,
   HttpStatus,
   Req,
@@ -10,13 +11,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { SyncService } from './sync.service';
 import type { ManualSyncRefreshResponse, ManualSyncStatus } from './sync.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { RefreshProgressService } from './refresh-progress.service';
 import type { RefreshEnvelope, RefreshTaskProgress } from './refresh-progress.service';
 import { policyForTask } from './source-policy';
+import { DataVersionService } from './data-version.service';
 
 /**
  * One task's progress, plus the `sync_run.source` base name it writes.
@@ -79,6 +81,22 @@ export interface SyncStatusResponse {
    * stalls for no visible reason.
    */
   schools: SyncStatusSchool[];
+}
+
+/**
+ * The answer to "has anything changed?", for the client's focus-time probe.
+ *
+ * `sources` is keyed on BASE source name and carries ISO-8601 UTC. A newer
+ * backend may report a source this client has no mapping for, which is why
+ * the frontend types it as an open record rather than a closed union.
+ */
+export interface DataVersionResponse {
+  sources: Record<string, string>;
+  version: string;
+  /** A keep-polling hint. `GET /sync/status` is the authority on progress. */
+  refreshing: boolean;
+  /** 0 means no linked school, which is not an error. */
+  connectionCount: number;
 }
 
 const IDLE_STATUS: Omit<SyncStatusResponse, 'phase'> = {
@@ -148,6 +166,7 @@ export class SyncController {
     private readonly syncService: SyncService,
     private readonly prisma: PrismaService,
     private readonly refreshProgress: RefreshProgressService,
+    private readonly dataVersion: DataVersionService,
   ) {}
 
   @Post('refresh')
@@ -177,8 +196,12 @@ export class SyncController {
         results.push(
           await this.syncService.refreshAll({
             connectionId: connection.id,
-            // What `/home` and `/children` render, not all 16 tasks. Everything
-            // else arrives on first view via `SyncOnReadService`.
+            // Every page-visible source: everything a page reads from our own
+            // tables. Deliberately NOT the full set -- `timetable`, `bells`,
+            // `groups`, `lessons_count` and `user_details` all carry a 7-day
+            // TTL and are left to `SyncOnReadService`, which fetches them on
+            // first view. Putting a weekly-cadence fetch behind a button a
+            // parent can press five times a minute buys nothing.
             taskSet: 'login',
             // A person asked for this. A TTL-respecting refresh would do
             // nothing when the data is already fresh, and they would watch a
@@ -251,6 +274,36 @@ export class SyncController {
    * would confirm the id exists.
    */
   private async resolveConnections(userId: string, req: Request) {
+    const connections = await this.resolveConnectionsForRead(userId, req);
+
+    // The strict half, and the only difference from the read resolver: there
+    // is nothing to refresh for a household with no school, and `refresh`
+    // relies on this throwing -- see the `firstError` note above.
+    if (connections.length === 0) {
+      throw new NotFoundException({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'No active connection found for this user',
+          details: [],
+        },
+      });
+    }
+
+    return connections;
+  }
+
+  /**
+   * The same lookup, for the READ endpoints that must tolerate a household
+   * with no school yet.
+   *
+   * `resolveConnections` above 404s on an empty list, which is right for a
+   * refresh -- there is nothing to refresh -- and wrong for `/sync/status` and
+   * `/sync/data-version`, which the first-login screen and the version probe
+   * both poll before any connection exists. A named `schoolId` that resolves
+   * to nothing is still the one 404, and still a 404 rather than a 403: a 403
+   * would confirm the id exists.
+   */
+  private async resolveConnectionsForRead(userId: string, req: Request) {
     const schoolId = typeof req.query?.schoolId === 'string' ? req.query.schoolId : undefined;
 
     const connections = await this.prisma.householdConnection.findMany({
@@ -259,13 +312,11 @@ export class SyncController {
       select: { id: true, schoolCode: true, schoolName: true },
     });
 
-    if (connections.length === 0) {
+    if (connections.length === 0 && schoolId) {
       throw new NotFoundException({
         error: {
           code: 'NOT_FOUND',
-          message: schoolId
-            ? 'No such school is connected to this account'
-            : 'No active connection found for this user',
+          message: 'No such school is connected to this account',
           details: [],
         },
       });
@@ -295,27 +346,12 @@ export class SyncController {
       });
     }
 
-    const schoolId = typeof req.query?.schoolId === 'string' ? req.query.schoolId : undefined;
-
-    const connections = await this.prisma.householdConnection.findMany({
-      where: { userId, active: true, ...(schoolId ? { id: schoolId } : {}) },
-      orderBy: { lastLoginAt: 'desc' },
-      select: { id: true, schoolCode: true, schoolName: true },
-    });
+    const connections = await this.resolveConnectionsForRead(userId, req);
 
     if (connections.length === 0) {
-      // Still `idle` rather than 404 for the no-connection case, which is what
-      // the first-login screen polls before a connection exists. A named
-      // schoolId that resolves to nothing is the one 404.
-      if (schoolId) {
-        throw new NotFoundException({
-          error: {
-            code: 'NOT_FOUND',
-            message: 'No such school is connected to this account',
-            details: [],
-          },
-        });
-      }
+      // `idle`, not 404: this is what the first-login screen polls before a
+      // connection exists. A named schoolId that resolves to nothing has
+      // already 404'd inside the resolver.
       return { ...IDLE_STATUS, phase: 'idle' };
     }
 
@@ -410,6 +446,49 @@ export class SyncController {
       tasks: mergeTasks(envelopes.flatMap((envelope) => envelope.tasks)),
       schools,
     };
+  }
+
+  /**
+   * One short digest of the newest successful sync per base source.
+   *
+   * The client holds this against its last answer and invalidates only the
+   * query families whose source actually moved; nothing changed means zero
+   * content refetches. See ADR-0048 for why a version compare rather than
+   * shorter cache lifetimes, and `data-version.service.ts` for why the
+   * granularity is base source and not per student.
+   *
+   * `Cache-Control: no-store` is load-bearing. Without it the proxy can serve
+   * a stale version indefinitely, and the probe then reports "no change"
+   * forever -- a staleness bug inside the fix for staleness.
+   *
+   * Reaches `sync_run` ONLY through the injected service, never through
+   * `this.prisma`: see the note at this endpoint's `describe` block.
+   */
+  @Get('data-version')
+  @Throttle({ default: { ttl: 60_000, limit: 60 } })
+  async getDataVersion(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<DataVersionResponse> {
+    const userId = req.user?.userId;
+    if (!userId) {
+      throw new UnauthorizedException({
+        error: { code: 'UNAUTHORIZED', message: 'Not authenticated', details: [] },
+      });
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+
+    const schoolId = typeof req.query?.schoolId === 'string' ? req.query.schoolId : undefined;
+    // Every active connection, not the `findFirst` that `source-health` uses:
+    // the version has to move when ANY of a household's schools syncs.
+    const connections = await this.resolveConnectionsForRead(userId, req);
+
+    return this.dataVersion.forConnections(
+      userId,
+      connections.map((connection) => connection.id),
+      schoolId ?? 'all',
+    );
   }
 
   private resolvePhase(envelope: RefreshEnvelope): SyncStatusPhase {

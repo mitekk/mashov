@@ -549,18 +549,44 @@ describe('SyncService', () => {
       expect(result.status).toBe('success');
     });
 
-    it('runs only the dashboard sources for the login set', async () => {
+    it('runs every page-visible source for the login set', async () => {
       const { service, tasks } = createService();
 
-      await service.refreshAll({ connectionId: 'conn-1', taskSet: 'login' });
+      const result = await service.refreshAll({ connectionId: 'conn-1', taskSet: 'login' });
 
-      for (const name of ['mailInbox', 'mailCounts', 'homework', 'behavior', 'achvas']) {
+      for (const name of [
+        'mailInbox',
+        'mailCounts',
+        'homework',
+        'behavior',
+        'achvas',
+        // `login` is the set the manual refresh button runs. Without these two
+        // רענן נתונים could not bring in a new mark or a new notice at all --
+        // it waited out SyncOnReadService's 6h/12h TTL instead.
+        'grades',
+        'messageBoard',
+      ]) {
         expect(mockFor(tasks, name).execute).toHaveBeenCalledTimes(1);
       }
-      for (const name of ['timetable', 'bells', 'groups', 'releases']) {
+      // The near-static half stays on the read path: all five are 7-day TTL,
+      // and a manual refresh runs with `respectTtl: false`.
+      for (const name of [
+        'timetable',
+        'bells',
+        'groups',
+        'lessonsCount',
+        'userDetails',
+        // Live Mashov passthroughs: the pages that show these read upstream,
+        // not the tables these fill, so syncing them changes nothing on screen.
+        'releases',
+        'schoolActivities',
+      ]) {
         expect(mockFor(tasks, name).execute).not.toHaveBeenCalled();
       }
       expect(tasks.students.execute).toHaveBeenCalledTimes(1);
+      // Seven non-roster tasks plus the roster, derived rather than asserted
+      // as a literal in two places.
+      expect(result.tasks).toHaveLength(8);
     });
 
     it('defaults to the full set, which is every wired task', async () => {

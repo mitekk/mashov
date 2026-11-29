@@ -423,6 +423,8 @@ A `404` — never a `403` — is returned for a `:id` belonging to another house
 A `403` would confirm the id names a real connection.
 | GET | `/api/v1/sync/status` | Yes | — | `{ done: boolean, sourcesCompleted: number, sourcesTotal: number, phase: "idle" \| "running" \| "stale" \| "success" \| "partial" \| "failed" \| "unknown", refreshId: string \| null, startedAt: string \| null, endedAt: string \| null, tasksTotal: number, tasksSettled: number, tasksFailed: number, currentTask: string \| null, tasks: Array<{ task: string, status: "running" \| "success" \| "failed" }> }` | 200, 401 | implemented |
 
+| GET | `/api/v1/sync/data-version` | Yes | — | `{ sources: Record<string, string>, version: string, refreshing: boolean, connectionCount: number }` | 200, 401, 404 | implemented |
+
 Both `GET /api/v1/sync/status` and `POST /api/v1/sync/refresh` accept an optional
 `?schoolId=<connectionId>`, and `404` on one belonging to another household. Omitted, they
 cover **every** active connection: refresh runs them sequentially (concurrency 1 — two
@@ -442,6 +444,54 @@ interface SyncStatusSchool {
   currentTask: string | null;
 }
 ```
+
+### `GET /api/v1/sync/data-version` — "has anything changed?"
+
+One short digest of the newest **successful** sync per base source, so the client can revalidate
+its cache without refetching anything. The client holds the answer against its previous one and
+invalidates only the query families whose source moved; an unchanged `version` costs zero content
+requests. See [ADR-0048](adr/0048-staleness-is-revalidated-against-a-server-data-version.md).
+
+| Field | Meaning |
+|---|---|
+| `sources` | ISO-8601 UTC per **base** source name. A source with no successful run is absent. |
+| `version` | `v1-<16 hex>`: a sorted, order-independent sha256 over `source=<epochMs>` pairs. |
+| `refreshing` | A **keep-polling hint**, true while any in-scope envelope is `running` and fresh. `GET /sync/status` remains the authority on phase and progress. |
+| `connectionCount` | How many connections the map covers. `0` means no linked school, which is not an error. |
+
+- **Granularity is base source, not per student, for privacy rather than payload.** The read
+  admits cron-written runs (`householdConnectionId IS NULL`) — the branch-wide NULL rule — so a
+  per-student map would carry other households' `homework:<guid>` keys. Containing that the way
+  `SettingsService.studentGuidsIn` does costs a query per request and defeats the point. Base
+  source reports no guids at all, and the client loses nothing: invalidating `['child-grades']`
+  refetches only the mounted child's query. (The residual this contains is recorded under
+  `GET /api/v1/settings/source-health` above.)
+- **Never a 500.** A failed database read answers `200` with `sources: {}` and the sentinel
+  `version: "v1-unavailable"` — a sentinel rather than the empty map's own digest, so a hiccup
+  does not read as "everything was deleted" and trigger a client-wide invalidation storm.
+- **`Cache-Control: no-store`.** Without it the proxy can serve a stale version and the probe
+  reports "no change" forever.
+- A 5-second Redis cache (`sync:dataversion:<userId>:<schoolId ?? all>`) collapses the burst of
+  N tabs refocusing at once into one database round trip. Both the read and the write of it
+  degrade to a live compute; Redis must never fail this endpoint.
+- `?schoolId=<connectionId>` is accepted with the same 404-never-403 semantics as its two
+  siblings. Omitted, it covers **every** active connection — the version has to move when any of
+  a household's schools syncs. Throttled at 60/minute: several tabs refocusing is the designed
+  load.
+
+### `POST /api/v1/sync/refresh` — the task set it runs
+
+The manual refresh runs the **`login`** task set: every source a page reads from our own tables
+(`students`, `homework`, `behavior`, `mail_inbox`, `mail_counts`, `achvas`, `grades`,
+`message_board`). `grades` and `message_board` were added with the staleness work — without them
+רענן נתונים genuinely could not bring in a new mark or a new notice, and waited out
+`SyncOnReadService`'s 6h/12h TTL instead.
+
+`timetable`, `bells`, `groups`, `lessons_count` and `user_details` stay out by design: all five
+carry a 7-day TTL and the refresh runs with `respectTtl: false`, so including them would put a
+weekly-cadence upstream fetch behind a button a parent can press five times a minute.
+`SyncOnReadService` fetches them on first view. `releases` and `schoolActivities` stay out too —
+the pages that show them read **live** from Mashov, not from the tables those tasks fill.
 
 ### `GET /api/v1/sync/status` — completion semantics
 
