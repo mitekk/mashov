@@ -12,6 +12,7 @@ import {
   markConversationsUnread,
   unarchiveConversations,
 } from '@/api/mail';
+import { invalidateAllHouseholdContent } from '@/lib/query-invalidation';
 
 interface FeedBulkIsNewInput {
   items: FeedItem[];
@@ -47,14 +48,12 @@ function uniqueIds(items: FeedItem[], source: 'id' | 'sourceId' = 'id'): string[
 export function useFeedBulkActions() {
   const queryClient = useQueryClient();
 
+  // The shared helper, not a sixth hand-written copy of this list. The copy
+  // this replaces had already drifted: it omitted ['child-notices'] and
+  // ['child-grades'], so a bulk action taken from the feed left those two tabs
+  // showing counts the action had just changed.
   const invalidateAll = () => {
-    void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    void queryClient.invalidateQueries({ queryKey: ['children'] });
-    void queryClient.invalidateQueries({ queryKey: ['child-homework'] });
-    void queryClient.invalidateQueries({ queryKey: ['child-behavior'] });
-    void queryClient.invalidateQueries({ queryKey: ['child'] });
-    void queryClient.invalidateQueries({ queryKey: ['conversations'] });
-    void queryClient.invalidateQueries({ queryKey: ['mail-summary'] });
+    void invalidateAllHouseholdContent(queryClient);
   };
 
   const markIsNew = useMutation({

@@ -3,9 +3,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { CenteredShell } from '@/components/layout/CenteredShell';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSyncStatus, triggerSyncRefresh } from '@/api/sync';
 import { ApiError } from '@/api/client';
+import { invalidateAllHouseholdContent } from '@/lib/query-invalidation';
 
 /**
  * This screen used to have exactly one way out: `done` from the status
@@ -73,6 +74,7 @@ function statusOf(error: unknown): number | null {
 export default function SyncingPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
   const [showSkip, setShowSkip] = useState(false);
   const [showSlowNotice, setShowSlowNotice] = useState(false);
   const [triggerFailed, setTriggerFailed] = useState(false);
@@ -100,6 +102,16 @@ export default function SyncingPage() {
     if (navigatedRef.current) return;
     navigatedRef.current = true;
     setNavigated(true);
+    // Here, and nowhere else. This is already the funnel every exit goes
+    // through, and `navigatedRef` is what makes it fire exactly once. Hanging
+    // it off `data?.done` instead would miss the resolved-POST and hard-cap
+    // exits -- which are the ones that fire when a source FAILED, i.e. the
+    // runs most likely to leave the cache disagreeing with the database.
+    //
+    // Invalidate, never remove, and not awaited: on the add-school path the
+    // parent already has data for their existing schools on screen, and the
+    // navigation must not wait on a refetch.
+    void invalidateAllHouseholdContent(queryClient);
     // `replace`, not `push`: with `push` the back button re-mounts this screen
     // and burns the refresh endpoint's throttle budget.
     //
@@ -107,7 +119,7 @@ export default function SyncingPage() {
     // screen where the new children actually appear, and the parent came here
     // from /more having asked for exactly that.
     router.replace(schoolId ? '/children' : '/');
-  }, [router, schoolId]);
+  }, [router, schoolId, queryClient]);
 
   const { data } = useQuery({
     // Keyed by school, so a first-login poll and an add-school poll cannot

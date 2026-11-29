@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '@/components/layout/AppShell';
@@ -28,7 +28,10 @@ import {
   SCHOOL_LINK_FALLBACK_MESSAGE,
   schoolLinkErrorMessage,
 } from '@/lib/school-link-errors';
-import { invalidateHouseholdScopedQueries } from '@/lib/query-invalidation';
+import {
+  invalidateAllHouseholdContent,
+  invalidateHouseholdScopedQueries,
+} from '@/lib/query-invalidation';
 import { useSelectedChild } from '@/hooks/useSelectedChild';
 import type { ChildrenResponse, SchoolLink } from '@/types/api';
 import { signOut } from '@/api/auth';
@@ -60,6 +63,31 @@ export default function MorePage() {
   useEffect(() => {
     setSyncRunning(statusPhase === 'running');
   }, [statusPhase]);
+
+  /**
+   * A sync just finished while this page was the thing watching it.
+   *
+   * Needed ALONGSIDE `useSyncRefresh`'s own `onSuccess` for the reason above:
+   * the poll outlives the mutation, so a refresh started from the header menu
+   * settles here, after the mutation has already resolved and invalidated.
+   *
+   * Keyed on LEFT `running`, not on "became `idle`": `SyncStatusPhase` settles
+   * on `success`, `partial`, `failed` or `unknown` as well, and `partial` --
+   * where a source failed -- is exactly when the cache is most likely to
+   * disagree with the database. The ref is also the only thing that
+   * distinguishes "a sync just finished" from "this page mounted while nothing
+   * was happening".
+   */
+  const wasRunningRef = useRef(false);
+  useEffect(() => {
+    if (statusPhase === 'running') {
+      wasRunningRef.current = true;
+      return;
+    }
+    if (!wasRunningRef.current) return;
+    wasRunningRef.current = false;
+    void invalidateAllHouseholdContent(queryClient);
+  }, [statusPhase, queryClient]);
 
   /**
    * The base source ids to spin.

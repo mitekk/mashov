@@ -2,6 +2,8 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/
 import { useMemo } from 'react';
 import { fetchDashboard } from '@/api/dashboard';
 import { triggerSyncRefresh } from '@/api/sync';
+import { DATA_VERSION_QUERY_KEY } from '@/lib/data-version-map';
+import { invalidateAllHouseholdContent } from '@/lib/query-invalidation';
 
 export function useDashboard() {
   return useQuery({
@@ -41,11 +43,22 @@ export function useSyncRefresh() {
     // optional schoolId a required mutate() variable.
     mutationFn: () => triggerSyncRefresh(),
     onSuccess: async () => {
-      // Keep mutation pending until active queries have been invalidated and refetched.
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-        queryClient.invalidateQueries({ queryKey: ['source-health'] }),
-      ]);
+      // Keep mutation pending until active queries have been invalidated and
+      // refetched -- both `/more`'s row spinners and this hook's own suite read
+      // `isPending` as "the screen is not right yet".
+      //
+      // Every household family, not the two this used to name: a refresh that
+      // brings in a new grade, a notice or a reply left `['child-grades']`,
+      // `['child-notices']`, `['children']` and the whole mail cache sitting
+      // inside their staleTime, so the button reported success over data it had
+      // not touched. The awaited cost is smaller than the family count looks --
+      // see `invalidateAllHouseholdContent`.
+      await invalidateAllHouseholdContent(queryClient);
+      // Deliberately NOT awaited. The probe's baseline has to advance, or its
+      // next answer reports these same sources as changed and invalidates them
+      // a second time; but a parent's spinner should not wait on a 200-byte
+      // request that changes nothing on screen.
+      void queryClient.invalidateQueries({ queryKey: DATA_VERSION_QUERY_KEY });
     },
   });
 
