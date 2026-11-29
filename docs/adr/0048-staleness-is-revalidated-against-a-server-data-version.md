@@ -87,8 +87,10 @@ duplicating the phase ranking here would be the same mistake in a new place.
 
 A refocus is N tabs firing at once. A 5-second Redis cache
 (`sync:dataversion:<userId>:<schoolId ?? all>`) collapses that burst into one
-database round trip and caps one user at ~12 reads a minute even against the
-throttle. Five seconds is below perceptible staleness, and a 5-second-stale
+database round trip and caps one user at ~12 reads a minute. That cap is the
+cache's, not the throttle's: `@Throttle` keys on IP like every other route
+here, so a school's worth of parents behind one NAT share its 60 a minute and
+it can only ever be a crude backstop. Five seconds is below perceptible staleness, and a 5-second-stale
 `refreshing` flag is harmless. Both the read and the write of it are wrapped
 and fall through to a live compute: Redis must never fail this endpoint.
 

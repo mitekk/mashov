@@ -464,6 +464,15 @@ export class SyncController {
    *
    * Reaches `sync_run` ONLY through the injected service, never through
    * `this.prisma`: see the note at this endpoint's `describe` block.
+   *
+   * The `@Throttle` below is per IP, not per user -- Nest's default tracker,
+   * as on every other route here (`feedback.controller.ts` says the same of
+   * its own). A whole school's parents behind one NAT therefore share the 60
+   * a minute, which is why the real per-user bound is the service's 5-second
+   * Redis cache: it caps one caller at ~12 database reads a minute however
+   * many tabs they refocus, and leaves the throttle as the crude backstop it
+   * is. A per-user tracker would need a custom guard for one read-only route
+   * that is cheap by construction.
    */
   @Get('data-version')
   @Throttle({ default: { ttl: 60_000, limit: 60 } })

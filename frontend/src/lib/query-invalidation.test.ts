@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { allContentQueryFamilies } from './data-version-map';
 import {
   invalidateAllHouseholdContent,
+  invalidateFeedItemState,
   invalidateHouseholdScopedQueries,
   isChildScopedQueryKey,
   resetSessionCache,
@@ -153,6 +154,74 @@ describe('invalidateAllHouseholdContent', () => {
 
     expect(invalidated(['schools', 'tel'])).toBe(false);
     expect(invalidated(['attachment', 'href'])).toBe(false);
+  });
+});
+
+describe('invalidateFeedItemState', () => {
+  it('marks the homework, behaviour and mail families stale', async () => {
+    queryClient.setQueryData(['child-homework', GUID], { items: [] });
+    queryClient.setQueryData(['child-behavior', GUID], { items: [] });
+    queryClient.setQueryData(['conversations', 'all', null], { data: [] });
+    queryClient.setQueryData(['mail-summary'], { unread: 1 });
+    queryClient.setQueryData(['children'], [{ studentGuid: GUID }]);
+    queryClient.setQueryData(['dashboard'], { items: [] });
+
+    await invalidateFeedItemState(queryClient);
+
+    expect(invalidated(['child-homework', GUID])).toBe(true);
+    expect(invalidated(['child-behavior', GUID])).toBe(true);
+    expect(invalidated(['conversations', 'all', null])).toBe(true);
+    expect(invalidated(['mail-summary'])).toBe(true);
+    expect(invalidated(['children'])).toBe(true);
+    expect(invalidated(['dashboard'])).toBe(true);
+  });
+
+  it('leaves the families a bulk action cannot change alone', async () => {
+    // The whole point of the narrower helper: archiving a notification used to
+    // mark grades, notices, the timetable and the lesson plans stale too.
+    queryClient.setQueryData(['child-grades', GUID], { subjects: [] });
+    queryClient.setQueryData(['child-notices', GUID], { notices: [] });
+    queryClient.setQueryData(['child-timetable', GUID], { days: [] });
+    queryClient.setQueryData(['child-lesson-plans', GUID], { plans: [] });
+    queryClient.setQueryData(['school-links'], { schools: [] });
+    queryClient.setQueryData(['source-health'], { sources: [] });
+
+    await invalidateFeedItemState(queryClient);
+
+    expect(invalidated(['child-grades', GUID])).toBe(false);
+    expect(invalidated(['child-notices', GUID])).toBe(false);
+    expect(invalidated(['child-timetable', GUID])).toBe(false);
+    expect(invalidated(['child-lesson-plans', GUID])).toBe(false);
+    expect(invalidated(['school-links'])).toBe(false);
+    expect(invalidated(['source-health'])).toBe(false);
+  });
+
+  it('invalidates strictly fewer families than a finished sync does', async () => {
+    const seed = () => {
+      for (const family of allContentQueryFamilies()) {
+        const key = family.startsWith('child/')
+          ? ['child', GUID, family.slice('child/'.length)]
+          : [family, GUID];
+        queryClient.setQueryData(key, { seeded: true });
+      }
+    };
+    const staleCount = () =>
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .filter((query) => query.state.isInvalidated).length;
+
+    seed();
+    await invalidateFeedItemState(queryClient);
+    const narrow = staleCount();
+
+    queryClient.clear();
+    seed();
+    await invalidateAllHouseholdContent(queryClient);
+    const wide = staleCount();
+
+    expect(narrow).toBeGreaterThan(0);
+    expect(narrow).toBeLessThan(wide);
   });
 });
 

@@ -56,6 +56,14 @@ export function useSyncRefresh() {
       // inside their staleTime, so the button reported success over data it had
       // not touched. The awaited cost is smaller than the family count looks --
       // see `invalidateAllHouseholdContent`.
+      //
+      // What it is NOT bounded by is one round trip: a refetch that fails
+      // takes the global `retry: 2` with it (1s then 2s of backoff,
+      // `app/providers.tsx`), so a backend that is answering errors holds the
+      // spinner ~3s past the last request. That is the right end of the
+      // trade -- the alternative is reporting success over a screen that is
+      // still wrong -- but it is why the spinner can outlast the mutation's
+      // own request by seconds.
       await invalidateAllHouseholdContent(queryClient);
       // Deliberately NOT awaited. The probe's baseline has to advance, or its
       // next answer reports these same sources as changed and invalidates them

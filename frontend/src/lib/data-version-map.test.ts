@@ -178,8 +178,31 @@ describe('data-version-map honesty', () => {
   });
 
   it('gives every known base source a query-family entry', () => {
-    // 17 rows, matching `backend/src/sync/source-policy.ts`'s SOURCE_POLICY.
-    expect(Object.keys(SOURCE_QUERY_FAMILIES)).toHaveLength(17);
+    // Named, not counted. A count taken from the map it is checking only
+    // restates the map: renaming a source, or swapping one for another, keeps
+    // the length at 17 and says nothing. This list is transcribed from
+    // `backend/src/sync/source-policy.ts`'s SOURCE_POLICY, so the client
+    // learning about a source the server does not have — or missing one it
+    // does — fails here.
+    expect(Object.keys(SOURCE_QUERY_FAMILIES).sort()).toEqual([
+      'achvas',
+      'behavior',
+      'bells',
+      'daily_behave',
+      'grades',
+      'groups',
+      'homework',
+      'lessons_count',
+      'mail_counts',
+      'mail_inbox',
+      'message_board',
+      'out_behave',
+      'releases',
+      'schoolActivities',
+      'students',
+      'timetable',
+      'user_details',
+    ]);
     for (const [source, families] of Object.entries(SOURCE_QUERY_FAMILIES)) {
       expect(families.length, `${source} maps to no family`).toBeGreaterThan(0);
     }

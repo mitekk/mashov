@@ -1,5 +1,10 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { allContentQueryFamilies, familyMatcher } from './data-version-map';
+import {
+  allContentQueryFamilies,
+  familyMatcher,
+  queryFamiliesForSources,
+  type QueryFamilyId,
+} from './data-version-map';
 
 /**
  * Every query whose answer depends on which schools a household has.
@@ -87,11 +92,45 @@ export function invalidateHouseholdScopedQueries(queryClient: QueryClient): void
  * lets the refresh button hold its spinner until the screen is actually right.
  */
 export async function invalidateAllHouseholdContent(queryClient: QueryClient): Promise<void> {
-  await Promise.all(
-    allContentQueryFamilies().map((family) =>
-      queryClient.invalidateQueries(familyMatcher(family)),
-    ),
+  await invalidateFamilies(queryClient, allContentQueryFamilies());
+}
+
+function invalidateFamilies(
+  queryClient: QueryClient,
+  families: readonly QueryFamilyId[],
+): Promise<unknown> {
+  return Promise.all(
+    families.map((family) => queryClient.invalidateQueries(familyMatcher(family))),
   );
+}
+
+/**
+ * The sources whose rows a feed bulk action rewrites.
+ *
+ * Marking read/unread or archiving from the feed changes per-item state on
+ * homework, behaviour and mail rows, and nothing else. Running the post-sync
+ * invalidation for that was over-broad by more than half the table -- it
+ * marked grades, notices, the timetable and both lesson-plan families stale,
+ * so archiving three notifications cost a refetch of every unrelated tab the
+ * parent happened to have mounted.
+ */
+const FEED_ITEM_STATE_SOURCES = ['homework', 'behavior', 'mail_inbox', 'mail_counts'] as const;
+
+/**
+ * Mark stale what a feed bulk action can have changed, and no more.
+ *
+ * Derived from `SOURCE_QUERY_FAMILIES` like its wider sibling, so a source
+ * that gains a family gains it here too -- the drift this helper exists to
+ * stop is a hand-written list, not a wide one. `dashboard` is named directly
+ * because it counts these same rows; the other two aggregates are not, because
+ * `source-health` describes syncing and `school-links` school membership, and
+ * a bulk action changes neither.
+ */
+export async function invalidateFeedItemState(queryClient: QueryClient): Promise<void> {
+  await invalidateFamilies(queryClient, [
+    ...queryFamiliesForSources(FEED_ITEM_STATE_SOURCES),
+    'dashboard',
+  ]);
 }
 
 /**
@@ -112,8 +151,12 @@ export async function invalidateAllHouseholdContent(queryClient: QueryClient): P
  *   this instant belong to the session being left behind -- a burst of
  *   pointless requests against a cookie that may already be dead.
  *
- * Removal is exact: the destination mounts cold and shows the loading states
- * it already has.
+ * Removal is exact for an UNOBSERVED query. One that still has a mounted
+ * observer is dropped from the cache all the same, but that observer's next
+ * render rebuilds the query from its own options and refetches it -- which is
+ * why `sign-in-session-probe` is exempt above rather than merely harmless.
+ * Either way the destination page mounts cold and shows the loading states it
+ * already has.
  */
 export function resetSessionCache(queryClient: QueryClient): void {
   const keep = new Set<string>(RESET_EXEMPT_ROOTS);

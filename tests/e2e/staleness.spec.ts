@@ -14,9 +14,16 @@ import { StalenessPage } from './pages/StalenessPage';
  * Hence `page.goBack()`: parent A signs in, reads a grade, and goes back to
  * the form the way a browser's own back button does. The client at that
  * moment still holds A's `['children']` and `['child-grades']`, both inside
- * their staleTime. Parent B then signs in, and must see nothing of A's — not
- * even for a frame, which is why the assertions below watch for A's grade
- * throughout rather than only at the end.
+ * their staleTime. Parent B then signs in, and must see nothing of A's.
+ *
+ * The assertions are on B's settled screens — A's child card absent once B's
+ * is visible, A's grade absent on B's grades tab — not on the frames in
+ * between. Deliberately: an "it never flashed" assertion is a race Playwright
+ * cannot win from outside the page. What makes the settled check sufficient is
+ * that `resetSessionCache` runs synchronously inside `loginMutation.onSuccess`
+ * BEFORE the `router.push`, so there is no frame in which B's route reads from
+ * a cache still holding A — and the suites in `lib/query-invalidation.test.ts`
+ * and the four auth clients are what pin that ordering.
  */
 
 const SCHOOL = {

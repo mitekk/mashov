@@ -25,20 +25,25 @@ import { sourcesForSet } from '../../backend/src/sync/source-policy';
 
 const SEMEL_A = 663301;
 const SEMEL_B = 663302;
-const SEMELS = [SEMEL_A, SEMEL_B];
+const SEMEL_C = 663303;
+const SEMELS = [SEMEL_A, SEMEL_B, SEMEL_C];
 const YEAR = 2027;
 
 const USER_A = 'dv-user-a';
 const USER_B = 'dv-user-b';
-const ALL_USERS = [USER_A, USER_B];
+/** Owns the one test that WRITES a run; see that test for why it is alone. */
+const USER_C = 'dv-user-c';
+const ALL_USERS = [USER_A, USER_B, USER_C];
 
 const CONN_A = 'dv-conn-a';
 /** USER_A's second school: the version must move when EITHER of them syncs. */
 const CONN_A2 = 'dv-conn-a2';
 const CONN_B = 'dv-conn-b';
+const CONN_C = 'dv-conn-c';
 
 const GUID_A = 'dv-guid-a';
 const GUID_A2 = 'dv-guid-second';
+const GUID_C = 'dv-guid-mover';
 
 /** Every run key this file writes, so cleanup keys on a list, not a prefix. */
 const RUN_SOURCES = [
@@ -46,6 +51,8 @@ const RUN_SOURCES = [
   `grades:${GUID_A2}`,
   `homework:${GUID_A}`,
   `message_board:${GUID_A}`,
+  `message_board:${GUID_C}`,
+  `grades:${GUID_C}`,
   'mail_counts',
   `mail_counts:${CONN_A}`,
   'bells',
@@ -94,9 +101,11 @@ describe('data-version over real sync_run rows', () => {
   async function cleanup(): Promise<void> {
     await prisma.syncRun.deleteMany({ where: { source: { in: RUN_SOURCES } } });
     await prisma.studentConnection.deleteMany({
-      where: { studentGuid: { in: [GUID_A, GUID_A2] } },
+      where: { studentGuid: { in: [GUID_A, GUID_A2, GUID_C] } },
     });
-    await prisma.student.deleteMany({ where: { studentGuid: { in: [GUID_A, GUID_A2] } } });
+    await prisma.student.deleteMany({
+      where: { studentGuid: { in: [GUID_A, GUID_A2, GUID_C] } },
+    });
     await prisma.householdConnection.deleteMany({ where: { schoolCode: { in: SEMELS } } });
     await prisma.appUser.deleteMany({ where: { id: { in: ALL_USERS } } });
   }
@@ -126,6 +135,7 @@ describe('data-version over real sync_run rows', () => {
     for (const [id, semel] of [
       [USER_A, SEMEL_A],
       [USER_B, SEMEL_B],
+      [USER_C, SEMEL_C],
     ] as Array<[string, number]>) {
       await prisma.appUser.create({
         data: {
@@ -142,6 +152,7 @@ describe('data-version over real sync_run rows', () => {
       [CONN_A, USER_A, SEMEL_A],
       [CONN_A2, USER_A, SEMEL_B],
       [CONN_B, USER_B, SEMEL_B],
+      [CONN_C, USER_C, SEMEL_C],
     ] as Array<[string, string, number]>) {
       await prisma.householdConnection.create({
         data: {
@@ -172,6 +183,8 @@ describe('data-version over real sync_run rows', () => {
     await run('notifications', 'success', 1, CONN_A);
     // USER_B's row, at the same school as USER_A's second connection.
     await run(`grades:${GUID_A2}`, 'success', 1, CONN_B);
+    // USER_C starts with one row, so the version-moves test has a `before`.
+    await run(`grades:${GUID_C}`, 'success', 20, CONN_C);
   }
 
   it('reports one entry per base source, never a student guid', async () => {
@@ -230,13 +243,21 @@ describe('data-version over real sync_run rows', () => {
   });
 
   it('changes its version after a newer successful run lands', async () => {
-    const before = await service.forConnections(USER_A, [CONN_A, CONN_A2], 'all');
+    // On USER_C's own connection, not USER_A's. This is the only test here
+    // that writes, and writing into the shared household made the suite
+    // order-dependent: the very first test asserts that `message_board` is
+    // absent for USER_A (its only seeded run failed), which this write would
+    // falsify for any test that ran after it.
+    const before = await service.forConnections(USER_C, [CONN_C], 'all');
 
-    await run(`message_board:${GUID_A}`, 'success', 0, CONN_A);
-    const after = await service.forConnections(USER_A, [CONN_A, CONN_A2], 'all');
+    await run(`message_board:${GUID_C}`, 'success', 0, CONN_C);
+    const after = await service.forConnections(USER_C, [CONN_C], 'all');
 
     expect(after.version).not.toBe(before.version);
-    expect(after.sources.message_board).toBeDefined();
+    // The run this test just wrote, not an unscoped cron row some other suite
+    // left in the table -- which the NULL rule would also make visible here.
+    expect(Date.now() - new Date(after.sources.message_board).getTime())
+      .toBeLessThan(MINUTE);
   });
 
   it("does not move for another household's connection-scoped run", async () => {
