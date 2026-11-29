@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { allContentQueryFamilies } from './data-version-map';
+import { allContentQueryFamilies, familyMatcher } from './data-version-map';
 import {
   invalidateAllHouseholdContent,
   invalidateFeedItemState,
@@ -154,6 +154,47 @@ describe('invalidateAllHouseholdContent', () => {
 
     expect(invalidated(['schools', 'tel'])).toBe(false);
     expect(invalidated(['attachment', 'href'])).toBe(false);
+  });
+});
+
+describe('family overlap', () => {
+  it('matches each per-child key from exactly one family', async () => {
+    // Observed in the browser before this held: a manual refresh issued TWO
+    // requests for /releases and /school-activities, because the bare
+    // ['child'] family prefix-matched their keys and the leaf families
+    // matched them again -- and invalidateQueries refetches with
+    // cancelRefetch, so the second cancelled the first mid-flight.
+    const keys: ReadonlyArray<readonly unknown[]> = [
+      ['child', GUID],
+      ['child', GUID, 'releases'],
+      ['child', GUID, 'school-activities'],
+      ['child-grades', GUID],
+      ['child-homework', GUID, 1, 'new'],
+    ];
+
+    for (const queryKey of keys) {
+      const matching = allContentQueryFamilies().filter((family) => {
+        const filter = familyMatcher(family);
+        if (filter.predicate) return filter.predicate({ queryKey });
+        const prefix = filter.queryKey ?? [];
+        return prefix.every((segment, index) => segment === queryKey[index]);
+      });
+
+      expect(matching, `${JSON.stringify(queryKey)} matched ${matching.join(', ')}`)
+        .toHaveLength(1);
+    }
+  });
+
+  it('still reaches every per-child shape', async () => {
+    queryClient.setQueryData(['child', GUID], { student: {} });
+    queryClient.setQueryData(['child', GUID, 'releases'], { releases: [] });
+    queryClient.setQueryData(['child', GUID, 'school-activities'], { activities: [] });
+
+    await invalidateAllHouseholdContent(queryClient);
+
+    expect(invalidated(['child', GUID])).toBe(true);
+    expect(invalidated(['child', GUID, 'releases'])).toBe(true);
+    expect(invalidated(['child', GUID, 'school-activities'])).toBe(true);
   });
 });
 

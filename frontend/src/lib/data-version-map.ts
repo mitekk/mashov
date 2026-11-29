@@ -162,16 +162,50 @@ export interface FamilyQueryFilter {
 }
 
 /**
+ * The declared `root/leaf` families, grouped by root.
+ *
+ * Built from the family ids themselves so it cannot fall behind them.
+ */
+const LEAVES_BY_ROOT: ReadonlyMap<string, readonly string[]> = (() => {
+  const byRoot = new Map<string, string[]>();
+  const all = [...Object.values(SOURCE_QUERY_FAMILIES).flat(), ...AGGREGATE_QUERY_FAMILIES];
+  for (const family of all) {
+    const slash = family.indexOf('/');
+    if (slash === -1) continue;
+    const root = family.slice(0, slash);
+    const leaves = byRoot.get(root) ?? [];
+    if (!leaves.includes(family.slice(slash + 1))) leaves.push(family.slice(slash + 1));
+    byRoot.set(root, leaves);
+  }
+  return byRoot;
+})();
+
+/**
  * `'child-grades'` becomes a prefix match; `'child/releases'` becomes a
  * predicate, because `['child']` prefix-matches every per-child key.
  *
- * The plain-root case is deliberately a prefix match and not an exact one:
+ * The plain-root case is a prefix match and not an exact one:
  * `['child-homework', guid, page, status]` has four segments, and there is one
  * cache entry per page and per status filter. Only a prefix reaches them all.
+ *
+ * The exception is a root that has leaf families of its own. A plain
+ * `['child']` prefix match ALSO matches `['child', guid, 'releases']`, so a
+ * full invalidation reached that query from two families -- and because
+ * `invalidateQueries` refetches with `cancelRefetch`, the second one cancelled
+ * the first one's request in flight and issued it again. Two requests per
+ * refresh for each live-read page, observed in the browser, not inferred.
+ * Every family must match a given key at most once.
  */
 export function familyMatcher(family: QueryFamilyId): FamilyQueryFilter {
   const slash = family.indexOf('/');
-  if (slash === -1) return { queryKey: [family] };
+  if (slash === -1) {
+    const leaves = LEAVES_BY_ROOT.get(family);
+    if (!leaves) return { queryKey: [family] };
+    return {
+      predicate: (query) =>
+        query.queryKey[0] === family && !leaves.includes(query.queryKey[2] as string),
+    };
+  }
 
   const root = family.slice(0, slash);
   const leaf = family.slice(slash + 1);
