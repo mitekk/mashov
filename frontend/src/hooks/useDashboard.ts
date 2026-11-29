@@ -17,7 +17,10 @@ export function useDashboard() {
     // tab, and the refresh button covers wanting it now.
     staleTime: 120_000,
     refetchInterval: 300_000,
-    refetchOnWindowFocus: true,
+    // No `refetchOnWindowFocus`: the global default is `false` now, and
+    // `DataVersionWatcher` is the single focus-driven revalidation path. It
+    // invalidates this key by name whenever any source has actually moved,
+    // which is strictly better than refetching on the chance that one did.
   });
 }
 
