@@ -2,6 +2,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/
 import { useMemo } from 'react';
 import { fetchDashboard } from '@/api/dashboard';
 import { triggerSyncRefresh } from '@/api/sync';
+import { clearDataVersionBaseline } from '@/lib/data-version-baseline';
 import { DATA_VERSION_QUERY_KEY } from '@/lib/data-version-map';
 import { invalidateAllHouseholdContent } from '@/lib/query-invalidation';
 
@@ -65,10 +66,18 @@ export function useSyncRefresh() {
       // still wrong -- but it is why the spinner can outlast the mutation's
       // own request by seconds.
       await invalidateAllHouseholdContent(queryClient);
-      // Deliberately NOT awaited. The probe's baseline has to advance, or its
-      // next answer reports these same sources as changed and invalidates them
-      // a second time; but a parent's spinner should not wait on a 200-byte
-      // request that changes nothing on screen.
+      // The line above already invalidated every household family, so the
+      // probe has nothing left to tell anyone about this refresh. CLEARING the
+      // baseline is what says so: its next answer then records a baseline
+      // instead of diffing against the pre-refresh one and marking every
+      // source it just refetched stale a second time.
+      //
+      // Invalidating the probe's cache ENTRY does not do that, and used to be
+      // all this did -- which is why the second pass happened. It is still
+      // worth doing, so the cached version and `refreshing` flag are current,
+      // and deliberately not awaited: a parent's spinner should not wait on a
+      // 200-byte request that changes nothing on screen.
+      clearDataVersionBaseline();
       void queryClient.invalidateQueries({ queryKey: DATA_VERSION_QUERY_KEY });
     },
   });

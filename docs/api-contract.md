@@ -476,8 +476,11 @@ requests. See [ADR-0048](adr/0048-staleness-is-revalidated-against-a-server-data
   degrade to a live compute; Redis must never fail this endpoint.
 - `?schoolId=<connectionId>` is accepted with the same 404-never-403 semantics as its two
   siblings. Omitted, it covers **every** active connection — the version has to move when any of
-  a household's schools syncs. Throttled at 60/minute: several tabs refocusing is the designed
-  load.
+  a household's schools syncs. Throttled at 120/minute **per IP** (Nest's default tracker, like
+  every other route here): a tab costs 0.2 requests a minute idle and 12 while that parent's own
+  household is refreshing, so the budget covers ten concurrently refreshing tabs behind one
+  address. The guard runs before the handler, so the 5-second cache bounds database reads, not
+  throttle consumption.
 
 ### `POST /api/v1/sync/refresh` — the task set it runs
 

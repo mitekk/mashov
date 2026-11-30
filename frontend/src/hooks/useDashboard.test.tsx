@@ -2,6 +2,11 @@ import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearDataVersionBaseline,
+  readDataVersionBaseline,
+  writeDataVersionBaseline,
+} from '@/lib/data-version-baseline';
 import { DATA_VERSION_QUERY_KEY } from '@/lib/data-version-map';
 
 let resolveSync: (() => void) | null = null;
@@ -197,7 +202,14 @@ describe('useSyncRefresh', () => {
     }
   });
 
-  it('advances the data-version baseline so the probe does not re-invalidate the same sources', async () => {
+  it('clears the data-version baseline so the probe does not re-invalidate the same sources', async () => {
+    // Invalidating the probe's cache entry alone did the OPPOSITE: it made the
+    // probe answer with the post-refresh version while the watcher still held
+    // the pre-refresh one, so every family this `onSuccess` just refetched was
+    // marked stale and refetched a second time. Clearing the baseline is what
+    // makes that answer a baseline instead of a change.
+    clearDataVersionBaseline();
+    writeDataVersionBaseline({ version: 'v1-old', sources: { grades: '2026-11-29T08:00:00.000Z' } });
     const { client } = renderBoth();
     client.setQueryData(DATA_VERSION_QUERY_KEY, { version: 'v1-old', sources: {} });
 
@@ -209,9 +221,10 @@ describe('useSyncRefresh', () => {
       resolveSync?.();
     });
 
-    await waitFor(() =>
-      expect(client.getQueryState(DATA_VERSION_QUERY_KEY)?.isInvalidated).toBe(true),
-    );
+    await waitFor(() => expect(readDataVersionBaseline()).toBeNull());
+    // Still refetched, so the cached version and `refreshing` flag are current
+    // -- harmless now that its answer lands on no baseline.
+    expect(client.getQueryState(DATA_VERSION_QUERY_KEY)?.isInvalidated).toBe(true);
   });
 
   it('leaves a query no source governs alone', async () => {

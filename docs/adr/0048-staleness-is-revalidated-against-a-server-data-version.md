@@ -88,10 +88,13 @@ duplicating the phase ranking here would be the same mistake in a new place.
 A refocus is N tabs firing at once. A 5-second Redis cache
 (`sync:dataversion:<userId>:<schoolId ?? all>`) collapses that burst into one
 database round trip and caps one user at ~12 reads a minute. That cap is the
-cache's, not the throttle's: `@Throttle` keys on IP like every other route
-here, so a school's worth of parents behind one NAT share its 60 a minute and
-it can only ever be a crude backstop. Five seconds is below perceptible staleness, and a 5-second-stale
-`refreshing` flag is harmless. Both the read and the write of it are wrapped
+cache's and only the cache's: `ThrottlerGuard` runs before the handler, so a
+cached answer costs exactly as much throttle budget as a computed one, and
+`@Throttle` keys on IP like every other route here — a school's worth of
+parents behind one NAT share one budget, which is why the limit is set from
+the client's own polling cadences rather than from the database cost. Five
+seconds is below perceptible staleness, and a 5-second-stale `refreshing` flag
+is harmless. Both the read and the write of it are wrapped
 and fall through to a live compute: Redis must never fail this endpoint.
 
 The post-refresh path deliberately does not depend on it — `useSyncRefresh`
@@ -209,11 +212,14 @@ policy-row comments.
   harmless — but a live read can change without any source advancing, so the
   probe cannot promise freshness for those four. Nothing in the design pretends
   otherwise.
-- A manual refresh refetches the affected families twice: once from
-  `useSyncRefresh`'s own invalidation, and once more when the probe's advanced
-  baseline reports those sources as changed. The alternative — not advancing
-  the baseline — is worse, because the next scheduled probe would then
-  invalidate everything anyway.
+- The watcher's baseline is a module singleton
+  (`lib/data-version-baseline.ts`), not component state. It has to be, because
+  `DataVersionWatcher` never unmounts and two paths outside it must move it:
+  `resetSessionCache` clears it so a second parent's first answer is not
+  diffed against the first parent's version, and `useSyncRefresh` clears it so
+  the families it has just refetched by hand are not marked stale a second
+  time by the probe. The cost is that any suite mounting the watcher has to
+  clear it between tests.
 - The probe's answer can be up to 5 seconds stale, including its
   `connectionCount` immediately after a school is linked.
 - A background probe deliberately cannot sign anyone out: it passes

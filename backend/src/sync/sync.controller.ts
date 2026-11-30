@@ -467,15 +467,25 @@ export class SyncController {
    *
    * The `@Throttle` below is per IP, not per user -- Nest's default tracker,
    * as on every other route here (`feedback.controller.ts` says the same of
-   * its own). A whole school's parents behind one NAT therefore share the 60
-   * a minute, which is why the real per-user bound is the service's 5-second
-   * Redis cache: it caps one caller at ~12 database reads a minute however
-   * many tabs they refocus, and leaves the throttle as the crude backstop it
-   * is. A per-user tracker would need a custom guard for one read-only route
-   * that is cheap by construction.
+   * its own) -- so a whole school's parents behind one NAT share one budget.
+   * `ThrottlerGuard` also runs BEFORE the handler, so the service's 5-second
+   * Redis cache does not reduce what a request costs against it: the cache
+   * bounds database reads (~12 a minute per caller, however many tabs they
+   * refocus), and nothing bounds throttle consumption but the limit itself.
+   *
+   * The arithmetic that sets the limit is the client's two cadences: a tab
+   * polls every 300s normally (0.2 a minute) and every 5s while that parent's
+   * own household is refreshing (12 a minute, `DATA_VERSION_REFRESHING_POLL_MS`).
+   * 120 a minute therefore covers ten concurrently refreshing tabs behind one
+   * address, or several hundred idle ones. Being throttled is survivable
+   * rather than free: `retry: false` swallows the 429, the next focus or
+   * interval re-asks, and the refreshing parent's OWN content is invalidated
+   * directly by `useSyncRefresh` -- the hint exists for their other tabs. A
+   * per-user tracker would need a custom guard for one read-only route, and
+   * would have to leave the auth routes per IP.
    */
   @Get('data-version')
-  @Throttle({ default: { ttl: 60_000, limit: 60 } })
+  @Throttle({ default: { ttl: 60_000, limit: 120 } })
   async getDataVersion(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,

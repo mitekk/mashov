@@ -213,6 +213,36 @@ describe('data-version-map honesty', () => {
       expect(GOVERNED).toContain(family);
     }
   });
+
+  /**
+   * `['child', guid]` and `['children']` render the same four counts --
+   * `ChildSummary` and `ChildListItem` both carry `recentHomeworkCount`,
+   * `recentBehaviorCount`, `positiveBehaviorCount` and `neutralBehaviorCount`.
+   * A row that revalidates one and not the other leaves the workspace header
+   * showing a count the list has already corrected, which is the shape of the
+   * bug `invalidateFeedItemState` shipped with.
+   */
+  it('revalidates the per-child workspace on every row that revalidates the household list', () => {
+    for (const [source, families] of Object.entries(SOURCE_QUERY_FAMILIES)) {
+      if (!families.includes('children')) continue;
+      expect(families, `${source} maps 'children' without 'child'`).toContain('child');
+    }
+  });
+
+  /**
+   * The aggregates are added to the per-source families at every call site, so
+   * a source row naming one would hand the same query two matching families --
+   * the overlap `familyMatcher`'s docblock records as an observed double
+   * fetch. Asserting disjointness here is what stops a natural edit (the
+   * dashboard does count homework) reintroducing it.
+   */
+  it('never names an aggregate family on a per-source row', () => {
+    for (const [source, families] of Object.entries(SOURCE_QUERY_FAMILIES)) {
+      for (const aggregate of AGGREGATE_QUERY_FAMILIES) {
+        expect(families, `${source} names the aggregate '${aggregate}'`).not.toContain(aggregate);
+      }
+    }
+  });
 });
 
 describe('changedSources', () => {

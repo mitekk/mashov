@@ -101,10 +101,10 @@ export const SOURCE_QUERY_FAMILIES: Readonly<
   // `me.schools` and `childrenCount` move with the roster, and `['child', guid]`
   // carries the child's own name and class.
   students: ['children', 'me', 'child'],
-  // `children` carries `recentHomeworkCount`.
-  homework: ['child-homework', 'child-homework-detail', 'children'],
-  // `children` carries the three behaviour counts.
-  behavior: ['child-behavior', 'child-behavior-detail', 'children'],
+  // `children` and `child` both carry `recentHomeworkCount`.
+  homework: ['child-homework', 'child-homework-detail', 'children', 'child'],
+  // `children` and `child` both carry the three behaviour counts.
+  behavior: ['child-behavior', 'child-behavior-detail', 'children', 'child'],
   // Not a page read of its own: `BehaviorClassifierService` consumes the
   // taxonomy at sync time, so a new code RE-LABELS behaviour rows that already
   // exist. The behaviour views are the only thing that shows the difference.
@@ -127,8 +127,8 @@ export const SOURCE_QUERY_FAMILIES: Readonly<
   // Flag-gated off (`FEATURE_DAILY_BEHAVE`/`FEATURE_OUT_BEHAVE`) and writing
   // into `behavior_item` like `behavior` does. Mapped anyway, so turning the
   // flag on cannot silently leave a source whose writes nothing revalidates.
-  daily_behave: ['child-behavior', 'child-behavior-detail', 'children'],
-  out_behave: ['child-behavior', 'child-behavior-detail', 'children'],
+  daily_behave: ['child-behavior', 'child-behavior-detail', 'children', 'child'],
+  out_behave: ['child-behavior', 'child-behavior-detail', 'children', 'child'],
 };
 
 /**

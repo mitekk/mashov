@@ -1,5 +1,10 @@
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  clearDataVersionBaseline,
+  readDataVersionBaseline,
+  writeDataVersionBaseline,
+} from './data-version-baseline';
 import { allContentQueryFamilies, familyMatcher } from './data-version-map';
 import {
   invalidateAllHouseholdContent,
@@ -15,6 +20,7 @@ let queryClient: QueryClient;
 
 beforeEach(() => {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clearDataVersionBaseline();
 });
 
 /** `undefined` once the entry itself is gone, as opposed to merely stale. */
@@ -206,9 +212,17 @@ describe('invalidateFeedItemState', () => {
     queryClient.setQueryData(['mail-summary'], { unread: 1 });
     queryClient.setQueryData(['children'], [{ studentGuid: GUID }]);
     queryClient.setQueryData(['dashboard'], { items: [] });
+    // `ChildSummary`'s four counts are the same numbers the list carries, and
+    // a bulk action rewrites them: the workspace header is as stale as Home.
+    queryClient.setQueryData(['child', GUID], { summary: { recentHomeworkCount: 3 } });
+    // The live-read leaves under the same root are NOT the workspace, and
+    // nothing a bulk action does can change them.
+    queryClient.setQueryData(['child', GUID, 'releases'], { releases: [] });
 
     await invalidateFeedItemState(queryClient);
 
+    expect(invalidated(['child', GUID])).toBe(true);
+    expect(invalidated(['child', GUID, 'releases'])).toBe(false);
     expect(invalidated(['child-homework', GUID])).toBe(true);
     expect(invalidated(['child-behavior', GUID])).toBe(true);
     expect(invalidated(['conversations', 'all', null])).toBe(true);
@@ -279,6 +293,20 @@ describe('resetSessionCache', () => {
     expect(cached(['children'])).toBeUndefined();
     expect(cached(['child-grades', GUID])).toBeUndefined();
     expect(cached(['dashboard'])).toBeUndefined();
+  });
+
+  it("clears the version probe's baseline, not only its cache entry", () => {
+    // `DataVersionWatcher` is mounted in `Providers` and never unmounts, so
+    // removing `['data-version']` alone leaves the PREVIOUS parent's version
+    // as the thing the next parent's first answer is diffed against -- and a
+    // full family invalidation then lands on their still-loading cold queries.
+    writeDataVersionBaseline({ version: 'v1-parent-a', sources: { grades: '2026-11-29T08:00:00.000Z' } });
+    queryClient.setQueryData(['data-version'], { version: 'v1-parent-a' });
+
+    resetSessionCache(queryClient);
+
+    expect(cached(['data-version'])).toBeUndefined();
+    expect(readDataVersionBaseline()).toBeNull();
   });
 
   it('keeps the public school directory', () => {

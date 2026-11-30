@@ -1,15 +1,20 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchDataVersion } from '@/api/sync';
 import type { DataVersion } from '@/types/api';
+import {
+  readDataVersionBaseline,
+  writeDataVersionBaseline,
+} from '@/lib/data-version-baseline';
 import {
   AGGREGATE_QUERY_FAMILIES,
   DATA_VERSION_QUERY_KEY,
   changedSources,
   familyMatcher,
   queryFamiliesForSources,
+  type QueryFamilyId,
 } from '@/lib/data-version-map';
 
 /**
@@ -133,10 +138,6 @@ export function useDataVersionWatcher(): void {
     gcTime: Infinity,
   });
 
-  /** The last version actually APPLIED, with the map it was computed from. */
-  const applied = useRef<{ version: string; sources: Record<string, string | null> } | null>(
-    null,
-  );
 
   useEffect(() => {
     // `null` is the 401 answer; the sentinel means the server could not read
@@ -150,19 +151,27 @@ export function useDataVersionWatcher(): void {
     // throw inside an effect -- taking the whole app down over a probe.
     if (!isUsableAnswer(data)) return;
 
-    const previous = applied.current;
-    applied.current = { version: data.version, sources: data.sources };
+    // Held in a module singleton, not a ref: `resetSessionCache` and
+    // `useSyncRefresh` both have to be able to move it, and this component
+    // never unmounts. See `lib/data-version-baseline.ts`.
+    const previous = readDataVersionBaseline();
+    writeDataVersionBaseline({ version: data.version, sources: data.sources });
 
     // The first answer is a baseline. The post-login case is already covered
     // by `resetSessionCache`, so there is nothing to gain from refetching the
     // world on every cold page load.
     if (!previous || previous.version === data.version) return;
 
-    const families = [
+    // A Set, not a concatenation: `familyMatcher`'s invariant is that a given
+    // key matches at most one family, and two matches of the same family are
+    // the same observed double fetch. The map's spec asserts the aggregates
+    // are disjoint from every source row, so this is belt and braces -- but
+    // the belt is one line.
+    const families = new Set<QueryFamilyId>([
       ...queryFamiliesForSources(changedSources(previous.sources, data.sources)),
       // Whatever moved, these three fold over many sources: see the map.
       ...AGGREGATE_QUERY_FAMILIES,
-    ];
+    ]);
 
     for (const family of families) {
       void queryClient.invalidateQueries(familyMatcher(family));

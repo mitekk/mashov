@@ -3,6 +3,10 @@ import { QueryClient, QueryClientProvider, focusManager, useQuery } from '@tanst
 import { act, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
+import {
+  clearDataVersionBaseline,
+  readDataVersionBaseline,
+} from '@/lib/data-version-baseline';
 import { SOURCE_QUERY_FAMILIES, DATA_VERSION_QUERY_KEY } from '@/lib/data-version-map';
 import type { DataVersion } from '@/types/api';
 
@@ -112,6 +116,9 @@ function withSession(client: QueryClient): QueryClient {
 beforeEach(() => {
   vi.clearAllMocks();
   focusManager.setFocused(undefined);
+  // The baseline is a module singleton, so without this one test's last
+  // answer is the next test's diff.
+  clearDataVersionBaseline();
 });
 
 afterEach(() => {
@@ -159,6 +166,54 @@ describe('useDataVersionWatcher', () => {
     });
 
     expect(calls.grades).toBe(1); // its own mount, not an invalidation
+  });
+
+  it('records its baseline where a session reset can reach it', async () => {
+    // Not a `useRef`: `DataVersionWatcher` is mounted in `Providers` and never
+    // unmounts, so a ref would carry the previous parent's version across a
+    // sign-in and diff the new parent's first answer against it.
+    apiFetch.mockResolvedValue(answer({ grades: T0 }, 'v1-aaa'));
+    const client = withSession(makeClient());
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+    await settle();
+
+    expect(readDataVersionBaseline()).toEqual({ version: 'v1-aaa', sources: { grades: T0 } });
+  });
+
+  it('treats the answer after a cleared baseline as a new baseline, not a change', async () => {
+    // What `useSyncRefresh` relies on: it has already invalidated every
+    // household family by hand, so the probe's next answer must invalidate
+    // nothing rather than repeat the whole pass.
+    apiFetch
+      .mockResolvedValueOnce(answer({ grades: T0 }, 'v1-aaa'))
+      .mockResolvedValueOnce(answer({ grades: T1 }, 'v1-bbb'));
+    const client = withSession(makeClient());
+    const { calls } = counters(client);
+
+    render(
+      <QueryClientProvider client={client}>
+        <Watcher />
+        <Content keys={[['child-grades', 'g1']]} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(calls.grades).toBe(1));
+    await settle();
+
+    clearDataVersionBaseline();
+    await act(async () => {
+      await client.refetchQueries({ queryKey: DATA_VERSION_QUERY_KEY });
+    });
+    await settle();
+
+    expect(calls.grades).toBe(1);
+    expect(readDataVersionBaseline()?.version).toBe('v1-bbb');
   });
 
   it('invalidates only the grades family when the grades timestamp changes', async () => {

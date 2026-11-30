@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { clearDataVersionBaseline } from './data-version-baseline';
 import {
   allContentQueryFamilies,
   familyMatcher,
@@ -157,8 +158,17 @@ export async function invalidateFeedItemState(queryClient: QueryClient): Promise
  * why `sign-in-session-probe` is exempt above rather than merely harmless.
  * Either way the destination page mounts cold and shows the loading states it
  * already has.
+ *
+ * The version probe needs one thing more than removal. Its `['data-version']`
+ * entry goes with everything else, but the watcher's BASELINE lives outside
+ * the cache (`lib/data-version-baseline.ts`) because the watcher is mounted in
+ * `Providers` and never unmounts -- so without clearing it, the next parent's
+ * first probe answer is diffed against the previous parent's version and fires
+ * a full family invalidation into the cold queries their destination page is
+ * still loading.
  */
 export function resetSessionCache(queryClient: QueryClient): void {
+  clearDataVersionBaseline();
   const keep = new Set<string>(RESET_EXEMPT_ROOTS);
   queryClient.removeQueries({
     predicate: (query) => {
