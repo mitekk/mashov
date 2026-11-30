@@ -3,10 +3,11 @@
 import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createMfaSession, sendMfaCode } from '@/api/auth';
 import { CaptchaEscapeHatch } from '@/components/auth/CaptchaEscapeHatch';
 import { readAuthError } from '@/lib/authErrors';
+import { resetSessionCache } from '@/lib/query-invalidation';
 import type { RecoveryChannel } from '@/types/api';
 import { CenteredShell } from '@/components/layout/CenteredShell';
 
@@ -29,6 +30,7 @@ import { CenteredShell } from '@/components/layout/CenteredShell';
  */
 function MfaForm() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const challengeId = searchParams.get('cid') ?? '';
   const semel = Number(searchParams.get('semel') ?? '');
@@ -75,7 +77,14 @@ function MfaForm() {
         password,
         code,
       }),
-    onSuccess: (data) => router.push(data.isFirstLogin ? '/auth/syncing' : '/'),
+    onSuccess: (data) => {
+      // The QueryClient is a module singleton (`app/providers.tsx`), so it
+      // survives this navigation: without the reset, the destination renders
+      // the PREVIOUS session's children, dashboard and per-child entries, all
+      // still inside their staleTime. See `lib/query-invalidation.ts`.
+      resetSessionCache(queryClient);
+      router.push(data.isFirstLogin ? '/auth/syncing' : '/');
+    },
     onError: (err) => {
       const read = readAuthError(err);
       setErrorCode(read.code);

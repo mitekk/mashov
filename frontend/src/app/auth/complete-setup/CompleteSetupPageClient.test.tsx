@@ -21,11 +21,14 @@ function renderPage() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <CompleteSetupPageClient />
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <CompleteSetupPageClient />
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 function fill({
@@ -256,5 +259,19 @@ describe('CompleteSetupPageClient review fixes', () => {
         expect.stringContaining('/auth/mfa?cid=ch-11'),
       );
     });
+  });
+});
+
+describe('CompleteSetupPageClient session reset', () => {
+  it('clears the previous session cache before entering the app', async () => {
+    setCredentials.mockResolvedValue({ ok: true, isFirstLogin: false });
+    const { client } = renderPage();
+    client.setQueryData(['children'], [{ studentGuid: 'previous-parents-child' }]);
+    fill({});
+    fireEvent.click(screen.getByTestId('complete-setup-submit'));
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/'));
+
+    expect(client.getQueryData(['children'])).toBeUndefined();
   });
 });

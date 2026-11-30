@@ -60,6 +60,17 @@ async function seed(
     }),
   );
 
+  // Every authenticated page now issues one `GET /sync/data-version`
+  // (`DataVersionWatcher`). The catch-all above would answer it with a
+  // paginated empty list -- harmless, since the watcher ignores an answer it
+  // cannot diff -- but an explicit, well-formed fulfil keeps the probe out of
+  // the picture entirely, with a version that never moves.
+  await page.route('**/api/v1/sync/data-version*', (route) =>
+    route.fulfill({
+      json: { sources: {}, version: 'v1-e2e-fixed', refreshing: false, connectionCount: 1 },
+    }),
+  );
+
   await page.route('**/api/v1/auth/me', (route) =>
     route.fulfill({
       json: {

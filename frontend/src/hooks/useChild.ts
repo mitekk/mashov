@@ -81,8 +81,12 @@ export function useChildSubjects(studentGuid: string) {
 
 export function useChildGrades(studentGuid: string) {
   return useQuery({
-    // The `child-` prefix is load-bearing: query-invalidation.ts evicts
-    // per-child caches by `queryKey[0].startsWith('child-')` on school unlink.
+    // Per-child, so school unlink must evict it: see
+    // `isChildScopedQueryKey` in `lib/query-invalidation.ts`, which is the one
+    // definition of "belongs to one child". The `child-` prefix is one of the
+    // two shapes it recognises -- `useStudentReleases` and
+    // `useSchoolActivities` below use the other, `['child', guid, '<leaf>']`,
+    // and an earlier prefix-only predicate missed both of them.
     queryKey: ['child-grades', studentGuid],
     queryFn: () => fetchChildGrades(studentGuid),
     staleTime: 5 * 60_000,

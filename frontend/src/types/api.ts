@@ -888,6 +888,26 @@ export interface SyncStatus {
   tasks?: SyncTaskProgress[];
 }
 
+/**
+ * `GET /api/v1/sync/data-version` — what the client revalidates its cache
+ * against.
+ *
+ * `sources` is an OPEN record, not `Record<DataSourceName, …>`: the payload is
+ * external, a newer backend may report a source this client has no mapping
+ * for, and `data-version-map.ts` already ignores one. A closed union would be
+ * a lie the client has already handled.
+ */
+export interface DataVersion {
+  /** ISO-8601 UTC per base source name. A source that never synced is absent. */
+  sources: Record<string, string | null>;
+  /** `v1-<16 hex>`, or the `v1-unavailable` sentinel when the read failed. */
+  version: string;
+  /** A keep-polling hint. `GET /sync/status` is the authority on progress. */
+  refreshing: boolean;
+  /** 0 means no linked school, which is not an error. */
+  connectionCount: number;
+}
+
 // --- Telegram updates -------------------------------------------------------
 //
 // A parent connects their own Telegram in `/more` rather than an operator

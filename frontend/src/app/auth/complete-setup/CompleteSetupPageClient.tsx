@@ -3,12 +3,13 @@
 import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, X } from 'lucide-react';
 import { setCredentials } from '@/api/auth';
 import { CaptchaEscapeHatch } from '@/components/auth/CaptchaEscapeHatch';
 import { authErrorText, readAuthError } from '@/lib/authErrors';
 import { PASSWORD_RULES, brokenRules } from '@/lib/passwordPolicy';
+import { resetSessionCache } from '@/lib/query-invalidation';
 import { CenteredShell } from '@/components/layout/CenteredShell';
 
 /**
@@ -30,6 +31,7 @@ import { CenteredShell } from '@/components/layout/CenteredShell';
  */
 function CompleteSetupForm() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const semel = Number(searchParams.get('semel') ?? '');
   /**
@@ -68,7 +70,14 @@ function CompleteSetupForm() {
           : {}),
         ...(challengeId ? { challengeId } : {}),
       }),
-    onSuccess: (data) => router.push(data.isFirstLogin ? '/auth/syncing' : '/'),
+    onSuccess: (data) => {
+      // The QueryClient is a module singleton (`app/providers.tsx`), so it
+      // survives this navigation: without the reset, the destination renders
+      // the PREVIOUS session's children, dashboard and per-child entries, all
+      // still inside their staleTime. See `lib/query-invalidation.ts`.
+      resetSessionCache(queryClient);
+      router.push(data.isFirstLogin ? '/auth/syncing' : '/');
+    },
     onError: (err) => {
       const read = readAuthError(err);
 

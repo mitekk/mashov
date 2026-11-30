@@ -3,6 +3,8 @@ import { SyncController } from './sync.controller';
 import type { SyncService } from './sync.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import { RefreshProgressService, STALE_RUNNING_MS } from './refresh-progress.service';
+import type { DataVersionService } from './data-version.service';
+import { SOURCE_POLICY } from './source-policy';
 import type { RefreshEnvelope, RefreshReadResult } from './refresh-progress.service';
 import type { RedisService } from '../redis/redis.service';
 import type { ManualSyncRefreshResponse, ManualSyncTaskResult } from './sync.types';
@@ -85,10 +87,27 @@ function makeController(
     ),
   } as unknown as RefreshProgressService;
 
+  // The new `/sync/data-version` handler reads `sync_run` -- which is exactly
+  // what the Proxy above forbids. It is allowed to, because it goes through
+  // the INJECTED service, mocked here, and never through `this.prisma`. That
+  // separation is the only reason `DataVersionService` is a provider rather
+  // than a private method on this controller.
+  const dataVersion = {
+    forConnections: jest.fn((userId: string, connectionIds: readonly string[]) =>
+      Promise.resolve({
+        sources: { grades: '2026-11-29T08:00:00.000Z' },
+        version: 'v1-0000000000000000',
+        refreshing: false,
+        connectionCount: connectionIds.length,
+      }),
+    ),
+  } as unknown as DataVersionService;
+
   return {
-    controller: new SyncController(syncService, prisma, refreshProgress),
+    controller: new SyncController(syncService, prisma, refreshProgress, dataVersion),
     syncRunAccesses,
     refreshProgress,
+    dataVersion,
   };
 }
 
@@ -736,6 +755,120 @@ function makeControllerWithService(
       { refreshAll } as unknown as SyncService,
       prisma,
       refreshProgress,
+      { forConnections: jest.fn() } as unknown as DataVersionService,
     ),
   };
 }
+
+/**
+ * `makeController` installs a Proxy on `prisma.syncRun` that throws on ANY
+ * property access, to enforce ADR-0028's guarantee that `getStatus` never
+ * touches that table. This endpoint MUST read `sync_run` -- which is why
+ * `DataVersionService` is a separate, injected provider rather than a private
+ * method here. Reaching the table through `this.prisma` would trip the guard,
+ * and that is the intended outcome.
+ */
+describe('SyncController.getDataVersion', () => {
+  const res = () => ({ setHeader: jest.fn() }) as unknown as Parameters<
+    SyncController['getDataVersion']
+  >[1];
+
+  it('returns 401 when not authenticated', async () => {
+    const { controller } = makeController({ ok: false, reason: 'missing' });
+
+    await expect(
+      controller.getDataVersion({ user: undefined } as unknown as Request, res()),
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('covers every active connection when no schoolId is given', async () => {
+    // Not the `findFirst` that `source-health` uses: the version has to move
+    // when ANY of a household's schools syncs.
+    const { controller, dataVersion } = makeController(
+      { ok: false, reason: 'missing' },
+      {
+        connections: [
+          { id: 'conn-1', schoolCode: 1, schoolName: 'A' },
+          { id: 'conn-2', schoolCode: 2, schoolName: 'B' },
+        ],
+      },
+    );
+
+    const result = await controller.getDataVersion(REQUEST, res());
+
+    expect(dataVersion.forConnections).toHaveBeenCalledWith(
+      'user-1',
+      ['conn-1', 'conn-2'],
+      'all',
+    );
+    expect(result.connectionCount).toBe(2);
+  });
+
+  it('scopes the answer to a named school', async () => {
+    const { controller, dataVersion } = makeController(
+      { ok: false, reason: 'missing' },
+      { connections: [{ id: 'conn-2', schoolCode: 2, schoolName: 'B' }] },
+    );
+
+    await controller.getDataVersion(
+      { user: { userId: 'user-1' }, query: { schoolId: 'conn-2' } } as unknown as Request,
+      res(),
+    );
+
+    expect(dataVersion.forConnections).toHaveBeenCalledWith('user-1', ['conn-2'], 'conn-2');
+  });
+
+  it('404s on a schoolId belonging to another household', async () => {
+    // A 404 and never a 403: a 403 would confirm the id exists.
+    const { controller } = makeController({ ok: false, reason: 'missing' }, { connections: [] });
+
+    await expect(
+      controller.getDataVersion(
+        { user: { userId: 'user-1' }, query: { schoolId: 'conn-9' } } as unknown as Request,
+        res(),
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('returns an empty version rather than 404 when the user has no connection at all', async () => {
+    // The client polls this before a connection exists, exactly as
+    // `getStatus` answers `idle` for the same case.
+    const { controller, dataVersion } = makeController(
+      { ok: false, reason: 'missing' },
+      { connections: [] },
+    );
+
+    const result = await controller.getDataVersion(REQUEST, res());
+
+    expect(dataVersion.forConnections).toHaveBeenCalledWith('user-1', [], 'all');
+    expect(result).toBeDefined();
+  });
+
+  it('tells the proxy not to store the answer', async () => {
+    // Without this a cached version makes the probe report "no change"
+    // forever: a staleness bug inside the fix for staleness.
+    const { controller } = makeController({ ok: false, reason: 'missing' });
+    const response = res();
+
+    await controller.getDataVersion(REQUEST, response);
+
+    expect(response.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+  });
+
+  it("passes the service's keys through without widening them", async () => {
+    // NOT the privacy assertion -- it cannot be, at this layer: the keys here
+    // come from this spec's own mock. What it pins is that the handler returns
+    // the service's map untouched rather than decorating it with anything
+    // request-scoped. The real guarantee is asserted where the folding
+    // happens: `data-version.service.spec.ts`'s "never reports a student guid
+    // in any key", and the two-household integration suite.
+    const known = new Set(SOURCE_POLICY.map((policy) => policy.source));
+    const { controller } = makeController({ ok: false, reason: 'missing' });
+
+    const result = await controller.getDataVersion(REQUEST, res());
+
+    for (const key of Object.keys(result.sources)) {
+      expect(known.has(key)).toBe(true);
+    }
+  });
+});

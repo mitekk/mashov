@@ -3,11 +3,12 @@
 import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, X } from 'lucide-react';
 import { completeRecovery, login } from '@/api/auth';
 import { AUTH_ERROR_COPY, authErrorText, readAuthError } from '@/lib/authErrors';
 import { PASSWORD_RULES, brokenRules } from '@/lib/passwordPolicy';
+import { resetSessionCache } from '@/lib/query-invalidation';
 import { CenteredShell } from '@/components/layout/CenteredShell';
 
 /**
@@ -33,6 +34,7 @@ import { CenteredShell } from '@/components/layout/CenteredShell';
  */
 function ResetPasswordForm() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const recoveryId = searchParams.get('rid') ?? '';
   const semel = Number(searchParams.get('semel') ?? '');
@@ -115,7 +117,18 @@ function ResetPasswordForm() {
 
   const signInMutation = useMutation({
     mutationFn: login,
-    onSuccess: (data) => router.push(data.isFirstLogin ? '/auth/syncing' : '/'),
+    onSuccess: (data) => {
+      // The QueryClient is a module singleton (`app/providers.tsx`), so it
+      // survives this navigation: without the reset, the destination renders
+      // the PREVIOUS session's children, dashboard and per-child entries, all
+      // still inside their staleTime. See `lib/query-invalidation.ts`.
+      //
+      // On the SIGN-IN mutation only. `resetMutation` above changes the
+      // password in Mashov and establishes no session -- a parent who
+      // recovers without the chained sign-in has nothing to make room for.
+      resetSessionCache(queryClient);
+      router.push(data.isFirstLogin ? '/auth/syncing' : '/');
+    },
     // Swallowed on purpose: the reset succeeded, and the success panel already
     // offers a manual sign-in link.
     onError: () => undefined,

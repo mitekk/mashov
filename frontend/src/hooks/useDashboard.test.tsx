@@ -2,6 +2,12 @@ import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearDataVersionBaseline,
+  readDataVersionBaseline,
+  writeDataVersionBaseline,
+} from '@/lib/data-version-baseline';
+import { DATA_VERSION_QUERY_KEY } from '@/lib/data-version-map';
 
 let resolveSync: (() => void) | null = null;
 const triggerSyncRefresh = vi.fn(
@@ -38,12 +44,15 @@ function renderBoth() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <Consumer label="inline" />
-      <Consumer label="menu" />
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <Consumer label="inline" />
+        <Consumer label="menu" />
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 afterEach(() => {
@@ -153,5 +162,83 @@ describe('useSyncRefresh', () => {
     });
 
     expect(triggerSyncRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * The onSuccess list used to name three keys, one of which (`['feed']`) no
+   * query had used since the feed page went away -- so a refresh that brought
+   * in a new grade, notice or reply reported success over a cache it had not
+   * touched. A parent pressed רענן נתונים and the grades tab did not change.
+   */
+  it('invalidates every household family after a refresh, not only the dashboard', async () => {
+    const { client } = renderBoth();
+    client.setQueryData(['dashboard'], { items: [] });
+    client.setQueryData(['child-grades', 'guid-1'], { subjects: [] });
+    client.setQueryData(['child-notices', 'guid-1'], { notices: [] });
+    client.setQueryData(['children'], { data: [] });
+    client.setQueryData(['conversations', 'all', null], { data: [] });
+    client.setQueryData(['mail-summary'], { unread: 0 });
+    client.setQueryData(['child', 'guid-1', 'releases'], { releases: [] });
+
+    act(() => {
+      screen.getByTestId('menu').click();
+    });
+    await waitFor(() => expect(screen.getByTestId('inline').textContent).toBe('pending'));
+    await act(async () => {
+      resolveSync?.();
+    });
+    await waitFor(() => expect(screen.getByTestId('inline').textContent).toBe('idle'));
+
+    for (const key of [
+      ['dashboard'],
+      ['child-grades', 'guid-1'],
+      ['child-notices', 'guid-1'],
+      ['children'],
+      ['conversations', 'all', null],
+      ['mail-summary'],
+      ['child', 'guid-1', 'releases'],
+    ]) {
+      expect(client.getQueryState(key)?.isInvalidated, key.join('/')).toBe(true);
+    }
+  });
+
+  it('clears the data-version baseline so the probe does not re-invalidate the same sources', async () => {
+    // Invalidating the probe's cache entry alone did the OPPOSITE: it made the
+    // probe answer with the post-refresh version while the watcher still held
+    // the pre-refresh one, so every family this `onSuccess` just refetched was
+    // marked stale and refetched a second time. Clearing the baseline is what
+    // makes that answer a baseline instead of a change.
+    clearDataVersionBaseline();
+    writeDataVersionBaseline({ version: 'v1-old', sources: { grades: '2026-11-29T08:00:00.000Z' } });
+    const { client } = renderBoth();
+    client.setQueryData(DATA_VERSION_QUERY_KEY, { version: 'v1-old', sources: {} });
+
+    act(() => {
+      screen.getByTestId('menu').click();
+    });
+    await waitFor(() => expect(screen.getByTestId('inline').textContent).toBe('pending'));
+    await act(async () => {
+      resolveSync?.();
+    });
+
+    await waitFor(() => expect(readDataVersionBaseline()).toBeNull());
+    // Still refetched, so the cached version and `refreshing` flag are current
+    // -- harmless now that its answer lands on no baseline.
+    expect(client.getQueryState(DATA_VERSION_QUERY_KEY)?.isInvalidated).toBe(true);
+  });
+
+  it('leaves a query no source governs alone', async () => {
+    const { client } = renderBoth();
+    client.setQueryData(['schools'], [{ id: 's1' }]);
+
+    act(() => {
+      screen.getByTestId('menu').click();
+    });
+    await act(async () => {
+      resolveSync?.();
+    });
+    await waitFor(() => expect(screen.getByTestId('inline').textContent).toBe('idle'));
+
+    expect(client.getQueryState(['schools'])?.isInvalidated).toBe(false);
   });
 });

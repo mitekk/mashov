@@ -103,6 +103,15 @@ async function seed(page: Page): Promise<Calls> {
     json(route, { data: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } }),
   );
 
+  // Every authenticated page now issues one `GET /sync/data-version`
+  // (`DataVersionWatcher`). The catch-all above would answer it with a
+  // paginated empty list -- harmless, since the watcher ignores an answer it
+  // cannot diff -- but an explicit, well-formed fulfil keeps the probe out of
+  // the picture entirely, with a version that never moves.
+  await page.route('**/api/v1/sync/data-version*', (route) =>
+    json(route, { sources: {}, version: 'v1-e2e-fixed', refreshing: false, connectionCount: 1 }),
+  );
+
   await page.route('**/api/v1/admin/feedback/*/response', (route) => {
     const id = new URL(route.request().url()).pathname.split('/').slice(-2)[0];
     calls.responded.push(id);

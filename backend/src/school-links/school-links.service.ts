@@ -274,8 +274,12 @@ export class SchoolLinksService {
     // Fired, not awaited. The response returns as soon as the children exist;
     // the frontend then watches /sync/status for this school.
     void this.syncService
-      // The `login` set: the parent is waiting on `/auth/syncing` and lands on
-      // `/children`, whose own sources are fetched on view.
+      // The `login` set -- the same one `POST /sync/refresh` runs, and the
+      // second of its two producers. It covers every fast-moving source a page
+      // reads from our own tables, grades and notices included, so those tabs
+      // have content before the parent opens them. The near-static half
+      // (timetable, bells, groups, lessons_count, user_details) is left to
+      // `SyncOnReadService` on first view.
       .refreshAll({ connectionId, taskSet: 'login', respectTtl: false })
       .catch((error: unknown) =>
         this.logger.error(

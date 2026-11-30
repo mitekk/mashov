@@ -186,10 +186,18 @@ export const SOURCE_POLICY: SourcePolicy[] = [
   //
   // Deliberately NOT added to SYNC_SOURCES_BEHIND_THE_DIGEST: a failed grades
   // fetch must not turn a real behaviour report into `skipped_stale`.
-  policy({ source: 'grades', task: 'grades', syncTtlMinutes: 6 * HOUR, staleThresholdMinutes: DAY, sets: ['digest', 'full'], perStudent: true }),
+  //
+  // In `login` -- which is the set the manual refresh button runs -- together
+  // with `message_board` below. Both are read from OUR tables by a page tab,
+  // and without them רענן נתונים genuinely could not bring in a new mark or a
+  // new notice: it waited out `SyncOnReadService`'s 6h/12h TTL instead. It is
+  // also why the grades tab was empty on a parent's first visit. The cost is
+  // parallel, not additive: `runManualRefresh` runs the non-roster tasks under
+  // one `Promise.all`, so wall clock grows by the slowest new task.
+  policy({ source: 'grades', task: 'grades', syncTtlMinutes: 6 * HOUR, staleThresholdMinutes: DAY, sets: ['login', 'digest', 'full'], perStudent: true }),
 
   // Notices: a page tab AND a digest input.
-  policy({ source: 'message_board', task: 'messageBoard', syncTtlMinutes: 12 * HOUR, staleThresholdMinutes: DAY, sets: ['digest', 'full'], perStudent: true }),
+  policy({ source: 'message_board', task: 'messageBoard', syncTtlMinutes: 12 * HOUR, staleThresholdMinutes: DAY, sets: ['login', 'digest', 'full'], perStudent: true }),
 
   // The weekly grid and the bell times. Near-static, but they must stay in the
   // `digest` set: `DigestDismissalService.gateFor` reads `timetable_entry` and
@@ -202,6 +210,13 @@ export const SOURCE_POLICY: SourcePolicy[] = [
   policy({ source: 'bells', task: 'bells', syncTtlMinutes: 7 * DAY, sets: ['digest', 'full'] }),
 
   // Slow-moving page data, fetched on first view once its TTL lapses.
+  //
+  // These three and `timetable`/`bells` above stay OUT of `login` on purpose.
+  // All five carry a 7-day TTL, and the manual refresh runs `login` with
+  // `respectTtl: false` -- so including them would put a weekly-cadence
+  // upstream fetch behind a button a parent can press five times a minute, for
+  // data that cannot have changed since the last press. `SyncOnReadService`
+  // covers them on first view, and they are the expensive half of the catalogue.
   policy({ source: 'groups', task: 'groups', syncTtlMinutes: 7 * DAY, sets: ['full'], perStudent: true }),
   policy({ source: 'lessons_count', task: 'lessonsCount', syncTtlMinutes: 7 * DAY, sets: ['full'], perStudent: true }),
   policy({ source: 'user_details', task: 'userDetails', syncTtlMinutes: 7 * DAY, sets: ['full'] }),

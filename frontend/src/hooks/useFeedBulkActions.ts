@@ -12,6 +12,7 @@ import {
   markConversationsUnread,
   unarchiveConversations,
 } from '@/api/mail';
+import { invalidateFeedItemState } from '@/lib/query-invalidation';
 
 interface FeedBulkIsNewInput {
   items: FeedItem[];
@@ -47,14 +48,15 @@ function uniqueIds(items: FeedItem[], source: 'id' | 'sourceId' = 'id'): string[
 export function useFeedBulkActions() {
   const queryClient = useQueryClient();
 
-  const invalidateAll = () => {
-    void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    void queryClient.invalidateQueries({ queryKey: ['children'] });
-    void queryClient.invalidateQueries({ queryKey: ['child-homework'] });
-    void queryClient.invalidateQueries({ queryKey: ['child-behavior'] });
-    void queryClient.invalidateQueries({ queryKey: ['child'] });
-    void queryClient.invalidateQueries({ queryKey: ['conversations'] });
-    void queryClient.invalidateQueries({ queryKey: ['mail-summary'] });
+  // A shared helper derived from the source map, not a sixth hand-written copy
+  // of this list: the copy this replaces had already drifted, omitting
+  // ['children'] so the counts a bulk action had just changed stayed on screen.
+  //
+  // The narrow helper, though, not the post-sync one. A bulk action rewrites
+  // per-item state on homework, behaviour and mail rows only -- it is not a
+  // sync, and nothing it does can move a grade, a notice or the timetable.
+  const invalidateTouched = () => {
+    void invalidateFeedItemState(queryClient);
   };
 
   const markIsNew = useMutation({
@@ -93,7 +95,7 @@ export function useFeedBulkActions() {
 
       await Promise.all(tasks);
     },
-    onSuccess: invalidateAll,
+    onSuccess: invalidateTouched,
   });
 
   const archive = useMutation({
@@ -131,7 +133,7 @@ export function useFeedBulkActions() {
 
       await Promise.all(tasks);
     },
-    onSuccess: invalidateAll,
+    onSuccess: invalidateTouched,
   });
 
   return { markIsNew, archive };

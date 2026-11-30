@@ -10,6 +10,7 @@ import { FreshnessService } from './freshness.service';
 import { SyncRunRetentionService } from './sync-run-retention.service';
 import { RosterPresenceService } from './roster-presence.service';
 import { RefreshProgressService } from './refresh-progress.service';
+import { DataVersionService } from './data-version.service';
 import { SyncService } from './sync.service';
 import { SyncOnReadService } from './sync-on-read.service';
 import { SyncController } from './sync.controller';
@@ -48,6 +49,7 @@ import { NotificationWindowTask } from './tasks/notification-window.task';
     BehaviorClassifierService,
     FreshnessService,
     RefreshProgressService,
+    DataVersionService,
     SyncService,
     MailCountsTask,
     MailInboxTask,

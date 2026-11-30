@@ -175,13 +175,42 @@ describe('SOURCE_POLICY', () => {
     }
   });
 
-  it('puts the dashboard sources in the login set', () => {
-    // What /home and /children render, plus achvas, which classifies behaviour
-    // rows at sync time rather than at read time.
+  it('puts every fast-moving page-visible source in the login set', () => {
+    // Everything a page reads from OUR tables whose TTL is under a day, plus
+    // achvas, which classifies behaviour rows at sync time rather than at read
+    // time. The five 7-day sources are page reads as well; the test below is
+    // what pins them OUT, and the distinction is TTL, not visibility.
+    //
+    // Exact, deliberately not `toContain`: this assertion is the lock on the
+    // set's contents, and `login` is also what the manual refresh button runs.
+    // Loosening it would let a 7-day-TTL source drift in behind a button a
+    // parent can press five times a minute.
     const login = sourcesForSet('login').map((p) => p.source).sort();
     expect(login).toEqual(
-      ['achvas', 'behavior', 'homework', 'mail_counts', 'mail_inbox', 'students'].sort(),
+      [
+        'achvas',
+        'behavior',
+        // Added with the staleness work: without them, רענן נתונים genuinely
+        // could not bring in a new grade or a new notice -- it waited out
+        // SyncOnReadService's 6h/12h TTL instead.
+        'grades',
+        'homework',
+        'mail_counts',
+        'mail_inbox',
+        'message_board',
+        'students',
+      ].sort(),
     );
+  });
+
+  it('keeps the near-static read-on-view sources out of the login set', () => {
+    // All five carry a 7-day TTL, and the manual refresh runs the login set
+    // with `respectTtl: false`. Pulling them in would put a weekly-cadence
+    // upstream fetch behind a button, for data that has not changed since the
+    // last time it was pressed. `SyncOnReadService` covers them on first view.
+    for (const source of ['timetable', 'bells', 'groups', 'lessons_count', 'user_details']) {
+      expect(policyForSource(source)?.sets).not.toContain('login');
+    }
   });
 
   it('resolves a policy by task name as well as by source name', () => {

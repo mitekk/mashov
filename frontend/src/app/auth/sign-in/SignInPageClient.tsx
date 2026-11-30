@@ -10,6 +10,7 @@ import { SchoolAutocomplete } from '@/components/auth/SchoolAutocomplete';
 import { CaptchaEscapeHatch } from '@/components/auth/CaptchaEscapeHatch';
 import { readAuthError } from '@/lib/authErrors';
 import { safeNextPath } from '@/lib/next-path';
+import { resetSessionCache } from '@/lib/query-invalidation';
 import type { School } from '@/types/api';
 // Static import, not /public: it hands <Image> the intrinsic 1000x750 so the
 // box is reserved before the bytes land, and it is served from
@@ -168,6 +169,15 @@ function SignInForm() {
       } catch {
         // localStorage unavailable - ignore
       }
+      // The QueryClient is a module singleton (`app/providers.tsx`), so it
+      // survives this navigation: without the reset, the destination renders
+      // the PREVIOUS session's children, dashboard and per-child entries, all
+      // still inside their staleTime. See `lib/query-invalidation.ts`.
+      //
+      // Here in `loginMutation.onSuccess` and NOT in the resume-path effect
+      // above: that path CONTINUES an existing session, and it writes
+      // `['me']` itself -- a reset there would delete its own seed.
+      resetSessionCache(queryClient);
       if (data.isFirstLogin) {
         router.push('/auth/syncing');
       } else {
