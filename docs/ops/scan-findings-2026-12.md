@@ -118,7 +118,7 @@ account — Mashov sends that code, not this app.
 
 ## Found while fixing, not in the report
 
-Four problems the scanner could not see, each caught by measuring rather than
+Seven problems the scanner could not see, each caught by measuring rather than
 by reading the plan:
 
 1. **`/opengraph-image` was behind the auth gate.** The generated card answered
@@ -137,7 +137,19 @@ by reading the plan:
    browsers exempt only `localhost`; the compose stack answers on
    `http://frontend:3000`. Production, behind Cloudflare, would never have shown
    it. See [ADR-0049](../adr/0049-frontend-security-headers.md).
-4. **Satori renders Hebrew mirrored.** The renderer behind `next/og` implements
+4. **A CSP with no `'unsafe-eval'` stops `next dev` dead.** Webpack's dev build
+   wraps every client module in `eval()`. The shell paints and nothing
+   hydrates. Caught in review, not by the suite — every check up to that point
+   ran against a production build, which is the one mode where it does not
+   happen. `script-src` now adds `'unsafe-eval'` under `NODE_ENV=development`
+   only.
+5. **Pinning one GA collection host silently undercounts.** GA4 picks the host
+   per stream and region; a refused beacon logs a console violation and
+   nothing else. Now wildcarded per Google's documented GA4 entries.
+6. **`font-src 'self'` blocks a docx's embedded typeface**, which
+   `docx-preview` emits as a `data:` URL — a silent re-flow in the attachment
+   path this change promised not to break.
+7. **Satori renders Hebrew mirrored.** The renderer behind `next/og` implements
    no bidi algorithm, and `direction: 'rtl'` does not help. The card read
    `םירוה זכרמ`. Visible only by rendering the PNG and looking at it — there is
    no error and no warning. See `frontend/src/lib/satori-bidi.ts`.

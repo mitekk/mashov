@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { securityHeaders } from './security-headers';
 
 /**
@@ -105,12 +105,15 @@ describe('securityHeaders', () => {
     // google-analytics; region1 is the EU collection endpoint it actually
     // picks for Israeli traffic. Nothing else is third-party, so nothing else
     // is listed.
-    expect(csp['script-src']).toContain('https://www.googletagmanager.com');
-    expect(csp['connect-src']).toContain('https://www.google-analytics.com');
-    expect(csp['connect-src']).toContain('https://region1.google-analytics.com');
+    expect(csp['script-src']).toContain('https://*.googletagmanager.com');
+    expect(csp['connect-src']).toContain('https://*.google-analytics.com');
 
-    expect(csp['default-src']).not.toContain('https://www.googletagmanager.com');
-    expect(csp['frame-src']).not.toContain('https://www.googletagmanager.com');
+    // "and no others": the allowlist is scoped to the directives that carry
+    // the traffic. Anything third-party on default-src or frame-src would
+    // widen far more than analytics needs.
+    for (const directive of ['default-src', 'frame-src', 'form-action', 'base-uri']) {
+      expect(csp[directive].filter((source) => source.startsWith('https://'))).toEqual([]);
+    }
   });
 
   it('still carries unsafe-inline on script-src, which is the known debt', () => {
@@ -193,6 +196,60 @@ describe('securityHeaders', () => {
     for (const source of ownOriginSources) {
       expect(source).not.toMatch(/^http:/);
     }
+  });
+
+  it('allows no eval in the policy this app ships', () => {
+    // Production and every test run. The dev exception below is the whole
+    // reason this assertion has to be explicit.
+    expect(csp['script-src']).not.toContain("'unsafe-eval'");
+  });
+
+  it("allows eval under `next dev`, which cannot execute a single module without it", async () => {
+    // Measured: webpack's dev build sets `devtool: 'eval-source-map'` and emits
+    // every client module as `eval(__webpack_require__.ts(…))` --
+    // `/_next/static/chunks/app/layout.js` served by `next dev` on this branch
+    // contains 48 of them. Without `'unsafe-eval'` the SSR shell paints and
+    // nothing hydrates: no data, no HMR. That is the documented
+    // `npm --prefix frontend run dev`, and `docker-compose.override.yml:27`
+    // runs the same command, so it is also "hot reload works in Docker".
+    //
+    // This does NOT repeat the upgrade-insecure-requests mistake. That one made
+    // PRODUCTION differ from what the e2e suite exercised. This keys off
+    // `development` only, and nothing ships or is tested in that mode: e2e runs
+    // against a production build, and so does production.
+    vi.resetModules();
+    vi.stubEnv('NODE_ENV', 'development');
+    try {
+      const dev = await import('./security-headers');
+      const devCsp = parseCsp(
+        dev.securityHeaders.find((h) => h.key === 'Content-Security-Policy')!.value,
+      );
+      expect(devCsp['script-src']).toContain("'unsafe-eval'");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
+  it('allowlists analytics by wildcard, because Google picks the host, not us', () => {
+    // GA4 chooses a collection host per data stream and region and has changed
+    // it before. Pinning `region1` makes a Google-side move a silent
+    // undercount: the beacon is refused, the console logs a violation nobody
+    // reads, and the UI is unaffected. These are Google's own documented CSP
+    // entries for GA4.
+    expect(csp['connect-src']).toContain('https://*.google-analytics.com');
+    expect(csp['connect-src']).toContain('https://*.analytics.google.com');
+    expect(csp['connect-src']).toContain('https://*.googletagmanager.com');
+    expect(csp['img-src']).toContain('https://*.google-analytics.com');
+  });
+
+  it('allows data: fonts, which is how a docx carries an embedded typeface', () => {
+    // DocxPreview passes `useBase64URL: true` and does not set `ignoreFonts`,
+    // so docx-preview emits `@font-face { src: url(data:…) }` for any file a
+    // school saved with Word's "embed fonts". `font-src 'self'` refuses it and
+    // the document silently re-flows in a fallback face -- in exactly the
+    // preview path this change promised not to break.
+    expect(csp['font-src']).toContain('data:');
   });
 });
 

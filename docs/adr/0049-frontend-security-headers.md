@@ -126,6 +126,48 @@ origin for scripting, which would turn a script-bearing SVG into stored XSS with
 the session cookie attached. The e2e suite settled this rather than either comment: with
 `object-src 'none'` live, the PDF arm renders and `attachments.spec.ts` passes.
 
+### One exception to "one policy everywhere": `'unsafe-eval'` under `next dev`
+
+Webpack's development build sets `devtool: 'eval-source-map'` and emits every
+client module as `eval(__webpack_require__.ts(…))` — 48 of them in
+`/_next/static/chunks/app/layout.js` alone. Under a policy without
+`'unsafe-eval'`, `next dev` paints the SSR shell and hydrates nothing: no data,
+no HMR, and an `EvalError` per module that few people would connect to a header.
+That is `npm --prefix frontend run dev`, a Golden Command, and
+`docker-compose.override.yml:27` runs the same command — so it is also the
+"hot reload works in Docker" line in the Definition of Done.
+
+So `script-src` gains `'unsafe-eval'` when `NODE_ENV === 'development'`, and
+only then.
+
+This looks like the `upgrade-insecure-requests` mistake and is its opposite.
+That directive made **production** behave differently from everything the suite
+exercised. This keys off development alone, and nothing is shipped or tested in
+development mode: the e2e suite runs against a production image, and so does
+production. The condition is `=== 'development'` rather than
+`!== 'production'` precisely so that a test run — where `NODE_ENV` is `test` —
+sees the policy production ships. An e2e assertion pins `'unsafe-eval'` out of
+the production image.
+
+### The analytics allowlist is wildcarded, because Google picks the host
+
+GA4 resolves `/g/collect` to a per-stream, per-region host and has changed it
+before. Pinning `region1.google-analytics.com` would turn a Google-side move
+into a **silent undercount**: the beacon is refused, a console violation nobody
+reads is logged, and nothing user-visible happens. The policy uses Google's own
+documented GA4 entries — `https://*.google-analytics.com`,
+`https://*.analytics.google.com`, `https://*.googletagmanager.com` — scoped to
+`script-src`, `connect-src` and `img-src` only.
+
+### `font-src` carries `data:`, for a docx that embeds its typeface
+
+`DocxPreview` passes `useBase64URL: true` and leaves `ignoreFonts` off, so
+`docx-preview` emits `@font-face { src: url(data:…) }` for any file a school
+saved with Word's "embed fonts in the file". `font-src 'self'` refuses it and
+the document silently re-flows in a fallback face — in exactly the preview path
+this change promised not to break. The app's own typeface is same-origin woff2
+and needs only `'self'`.
+
 ### The headers live in the repo, not on the zone
 
 Cloudflare could add all of this with a transform rule. It would apply to the
@@ -216,6 +258,16 @@ production.
 - `/api/v1/**` may answer with two values for some headers: the route handler
   copies the upstream response's headers wholesale and the backend runs helmet.
   Harmless — CSP governs documents, and nothing renders an API response as one.
+
+**Operational note**
+
+- `/opengraph-image` is served `public, immutable, max-age=31536000` (Next's
+  prerender manifest) at a path with no cache-busting query, because a page that
+  declares its own `openGraph` has to restate `images` by hand and the
+  per-build query is not reproducible outside Next's resolver. **A redesigned
+  card therefore needs a Cloudflare purge**, or a version query added to
+  `OG_CARD.path`. Crawlers re-fetch on their own schedule, so this is an
+  operational step, not a functional defect.
 
 **Follow-up**
 

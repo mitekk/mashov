@@ -34,20 +34,52 @@
  * (`frame-ancestors`, `object-src`, `base-uri`, `form-action`, and a scoped
  * `default-src`/`connect-src`) cost nothing and ship now. See ADR-0049.
  */
+/**
+ * `next dev` cannot execute a single client module without `'unsafe-eval'`.
+ *
+ * Webpack's development build sets `devtool: 'eval-source-map'` and emits every
+ * module as `eval(__webpack_require__.ts(…))` -- 48 of them in
+ * `/_next/static/chunks/app/layout.js` alone. Under a policy without it the SSR
+ * shell paints and nothing hydrates: no data, no HMR, and an `EvalError` per
+ * module that most people will not connect to a header. That breaks
+ * `npm --prefix frontend run dev` and, because
+ * `docker-compose.override.yml:27` runs the same command, "hot reload works in
+ * Docker" too.
+ *
+ * KEYED ON `development`, NOT ON `!== 'production'`, so that a test run (where
+ * NODE_ENV is `test`) sees the policy production ships. This is deliberately
+ * NOT the mistake `upgrade-insecure-requests` was: that directive made
+ * PRODUCTION behave differently from everything the suite exercised. Nothing is
+ * shipped or tested in development mode -- the e2e suite runs against a
+ * production build, and so does production.
+ */
+const isDevServer = process.env.NODE_ENV === 'development';
+
 const CSP_DIRECTIVES: Record<string, readonly string[]> = {
   'default-src': ["'self'"],
   'base-uri': ["'self'"],
   'object-src': ["'none'"],
   'frame-ancestors': ["'none'"],
   'form-action': ["'self'"],
-  'script-src': ["'self'", "'unsafe-inline'", 'https://www.googletagmanager.com'],
+  'script-src': [
+    "'self'",
+    "'unsafe-inline'",
+    ...(isDevServer ? ["'unsafe-eval'"] : []),
+    'https://*.googletagmanager.com',
+  ],
   'style-src': ["'self'", "'unsafe-inline'"],
   // `blob:` and `data:` are load-bearing, not boilerplate: AttachmentPreview
   // renders image previews as `<img src={blob:}>`, and DocxPreview inlines a
   // docx's embedded pictures as `data:` URLs. Drop either and the preview goes
   // blank with nothing in the console to explain it.
-  'img-src': ["'self'", 'data:', 'blob:', 'https://www.google-analytics.com'],
-  'font-src': ["'self'"],
+  'img-src': ["'self'", 'data:', 'blob:', 'https://*.google-analytics.com'],
+  // `data:` is not decoration: DocxPreview passes `useBase64URL: true` and
+  // leaves `ignoreFonts` off, so docx-preview emits
+  // `@font-face { src: url(data:…) }` for any file a school saved with Word's
+  // "embed fonts in the file". Without it the document silently re-flows in a
+  // fallback face -- a console violation and nothing else. The app's own
+  // typeface is same-origin woff2 and needs only `'self'`.
+  'font-src': ["'self'", 'data:'],
   'connect-src': [
     "'self'",
     // Reading back a blob this page itself created. The app does not do this
@@ -63,9 +95,14 @@ const CSP_DIRECTIVES: Record<string, readonly string[]> = {
     // egress and no cross-origin read. `connect-src` still names every real
     // destination explicitly.
     'blob:',
-    'https://www.google-analytics.com',
-    'https://region1.google-analytics.com',
-    'https://www.googletagmanager.com',
+    // WILDCARDS, because Google picks the collection host, not us. GA4 resolves
+    // `/g/collect` to a per-stream, per-region host and has changed it before;
+    // pinning `region1` turns a Google-side move into a silent undercount --
+    // the beacon is refused, a console violation nobody reads is logged, and
+    // the UI is unaffected. These are Google's own documented GA4 entries.
+    'https://*.google-analytics.com',
+    'https://*.analytics.google.com',
+    'https://*.googletagmanager.com',
   ],
   // The PDF arm of the preview is `<iframe src={blob:}>`.
   'frame-src': ["'self'", 'blob:'],

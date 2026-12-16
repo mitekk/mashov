@@ -128,7 +128,13 @@ export const metadata: Metadata = {
     description: 'ממשק מאוחד לנתוני בית הספר',
   },
   twitter: {
-    card: 'summary',
+    // `summary_large_image`, since app/opengraph-image.tsx exists: Next
+    // auto-fills `twitter:image` from the resolved `openGraph.images`, but
+    // because `card` is declared here explicitly its own auto-upgrade never
+    // fires -- so a declared `summary` crops the 1200x630 card to a small
+    // square thumbnail. The value was right when there was no image; it is not
+    // right now.
+    card: 'summary_large_image',
     title: 'מרכז הורים',
     description: 'ממשק מאוחד לנתוני בית הספר',
   },

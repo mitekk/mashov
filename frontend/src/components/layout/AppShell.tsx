@@ -23,11 +23,13 @@ export function AppShell({ children }: AppShellProps) {
           through the same chrome on every page before reaching the content. A
           skip link placed after the thing it skips is decoration.
 
-          It is in the layout flow rather than `absolute`, and `.skip-link`
-          (globals.css, @layer components) collapses it to zero height until it
-          takes focus -- so it costs no space while hidden and pushes nothing
-          when shown. Logical insets, like everything else here, so it lands on
-          the right edge under RTL. */}
+          `.skip-link` (globals.css, @layer components) keeps it
+          `position: fixed` and parked off the top of the viewport by a
+          transform until it takes focus -- so it is out of the flow in both
+          states, costs no space while hidden and pushes nothing when shown.
+          Moved by transform rather than `display`/`visibility`, which would
+          drop it out of the focus order it exists to be in. Logical insets,
+          like everything else here, so it lands on the right edge under RTL. */}
       <a href="#main" className="skip-link" data-testid="skip-to-main">
         דילוג לתוכן הראשי
       </a>

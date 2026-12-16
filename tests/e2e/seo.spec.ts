@@ -43,7 +43,7 @@ test.describe('SEO metadata and crawler policy', () => {
     expect(html).toContain('rel="canonical" href="https://mashov.mitya.dev/auth/sign-in"');
     expect(html).toContain('property="og:title" content="כניסה | מרכז הורים"');
     expect(html).toContain('property="og:description" content="התחברו למרכז הורים — צפו בציונים, שיעורי בית והודעות של ילדכם דרך מערכת משוב"');
-    expect(html).toContain('name="twitter:card" content="summary"');
+    expect(html).toContain('name="twitter:card" content="summary_large_image"');
     expect(html).toContain('name="twitter:title" content="מרכז הורים"');
   });
 
@@ -93,6 +93,13 @@ test.describe('SEO metadata and crawler policy', () => {
     expect(html).toContain('/opengraph-image');
     expect(html).toContain('property="og:image:width" content="1200"');
     expect(html).toContain('property="og:image:height" content="630"');
+
+    // `summary` would crop the 1200x630 art to a small square. Next auto-fills
+    // twitter:image from the resolved openGraph.images, but because `card` is
+    // declared explicitly in layout.tsx its own auto-upgrade never fires, so
+    // the value has to be right by hand.
+    expect(html).toContain('name="twitter:card" content="summary_large_image"');
+    expect(html).toContain('name="twitter:image"');
   });
 
   test('the card image is a real PNG, served to an anonymous fetch', async ({ request }) => {

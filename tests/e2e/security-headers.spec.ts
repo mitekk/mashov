@@ -68,6 +68,9 @@ test.describe('security headers', () => {
     expect(csp).toContain("base-uri 'self'");
     expect(csp).toContain("form-action 'self'");
     expect(csp).toContain("object-src 'none'");
+    // The dev server adds 'unsafe-eval' because webpack wraps every module in
+    // eval(). This suite runs against a production image, which must not.
+    expect(csp).not.toContain("'unsafe-eval'");
     expect(csp).toContain("frame-ancestors 'none'");
     // Deliberately absent: it rewrites same-origin fetches to https://, and
     // this stack answers on plain HTTP at a non-localhost host. See the note in

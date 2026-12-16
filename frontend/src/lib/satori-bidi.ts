@@ -11,9 +11,16 @@
  *
  * Reversing the code points is a correct reordering for ONE case: a run that is
  * entirely right-to-left, with neutral characters (spaces, punctuation) around
- * it. That is exactly what the card's two lines are. It is wrong the moment a
- * Latin word, a digit, or a combining mark appears, so those throw rather than
- * render something subtly scrambled that nobody re-checks.
+ * it. That is exactly what the card's two lines are. Anything else throws
+ * rather than render something subtly scrambled that nobody re-checks -- and
+ * the check is an ALLOWLIST, because the set of things that break a reversal
+ * (Latin, digits, combining marks, emoji modifiers, every other LTR script) is
+ * open-ended and a blacklist silently misses whatever it did not enumerate.
+ *
+ * ONE MORE ASSUMPTION, not checked here: a single unwrapped line. If a string
+ * ever wraps inside Satori, the reversed text wraps at the wrong offsets and
+ * the lines come out in reversed vertical order. Both of the card's lines fit
+ * on one line at its width today; a longer one needs more than this function.
  *
  * NOWHERE ELSE SHOULD CALL THIS. The app itself renders in a browser, which has
  * a real bidi implementation; `dir="rtl"` on <html> is all the rest of the app
@@ -21,34 +28,43 @@
  * uses it.
  */
 
-/** Hebrew letters, plus the presentation forms the font also covers. */
-const RTL_LETTER = /[֐-׿יִ-ﭏ]/;
-/** Marks that attach to the preceding base letter -- nikud, cantillation. */
-const COMBINING_MARK = /[̀-֑ͯ-ֽֿׁ-ׂׄ-ׇׅ]/;
-const LATIN_LETTER = /[A-Za-z]/;
-const DIGIT = /[0-9٠-٩]/;
+/**
+ * What a line may contain. ALLOWLIST, not blacklist, and that distinction is
+ * the point of this function.
+ *
+ * A blacklist of "Latin, digits, Hebrew combining marks" waves through
+ * everything nobody thought of: an emoji variation selector (U+FE0F) or a ZWJ,
+ * which follow the character they modify and come apart when reversed; Cyrillic,
+ * Greek and CJK, which read left-to-right and would be reversed wholesale;
+ * Devanagari digits. Each of those renders a scrambled card with no error.
+ *
+ * So: Hebrew letters and Hebrew punctuation, plus the neutral punctuation a
+ * Hebrew line legitimately carries. Anything else is refused by name.
+ */
+const ALLOWED_CODE_POINT =
+  /[\u05D0-\u05EA\u05F0-\u05F4\u05BE\uFB1D-\uFB4F \u00A0,.:;!?()[\]{}\-\u2013\u2014'"\u201C\u201D\u2018\u2019/]/;
+
+/** At least one of these, or the string had no business being reordered. */
+const RTL_LETTER = /[\u05D0-\u05EA\u05F0-\u05F2\uFB1D-\uFB4F]/;
 
 export function toVisualOrder(text: string): string {
-  if (LATIN_LETTER.test(text)) {
-    throw new Error(
-      `toVisualOrder cannot place a Latin run: ${JSON.stringify(text)}. ` +
-        'A plain reversal would draw it backwards and on the wrong side. ' +
-        'Keep the card text pure Hebrew, or render that line as an image.',
-    );
+  for (const char of text) {
+    if (!ALLOWED_CODE_POINT.test(char)) {
+      throw new Error(
+        `toVisualOrder cannot place ${JSON.stringify(char)} (U+${char
+          .codePointAt(0)!
+          .toString(16)
+          .toUpperCase()
+          .padStart(4, '0')}) in visual order, in ${JSON.stringify(text)}. ` +
+          'It reverses code points, which is only correct for a run of Hebrew ' +
+          'and neutral punctuation: a Latin or digit run would be drawn ' +
+          'backwards and on the wrong side, and a combining mark or emoji ' +
+          'modifier would attach to the wrong character. Keep the card text ' +
+          'pure Hebrew, or render that line as an image.',
+      );
+    }
   }
-  if (DIGIT.test(text)) {
-    throw new Error(
-      `toVisualOrder cannot place a digit run: ${JSON.stringify(text)}. ` +
-        'Digits read left-to-right inside right-to-left text, which a plain ' +
-        'reversal does not preserve.',
-    );
-  }
-  if (COMBINING_MARK.test(text)) {
-    throw new Error(
-      `toVisualOrder cannot reverse combining marks: ${JSON.stringify(text)}. ` +
-        'Reversed, each mark would attach to the letter before its own.',
-    );
-  }
+
   if (!RTL_LETTER.test(text)) {
     throw new Error(
       `toVisualOrder expects a right-to-left run, got ${JSON.stringify(text)}. ` +
