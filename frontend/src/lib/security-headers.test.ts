@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import { securityHeaders } from './security-headers';
+
+/**
+ * The frontend's security-header baseline.
+ *
+ * This layer exists because the headers are data, not behaviour: `next.config.ts`
+ * only hands the list to Next, and nothing else in the repo can observe a typo
+ * in a directive name. A misspelled `frame-ancestor` is not a syntax error --
+ * browsers drop unknown directives silently -- so the policy would still parse,
+ * still look right in a curl, and still be wide open to framing. The e2e suite
+ * proves the headers ARRIVE; these tests prove they say what we meant.
+ */
+
+/** `"a 'self'; b none"` -> `{ a: ["'self'"], b: ['none'] }`. */
+function parseCsp(value: string): Record<string, string[]> {
+  const directives: Record<string, string[]> = {};
+  for (const part of value.split(';')) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (name) directives[name] = sources;
+  }
+  return directives;
+}
+
+function headerValue(key: string): string {
+  const match = securityHeaders.find((h) => h.key.toLowerCase() === key.toLowerCase());
+  if (!match) throw new Error(`no ${key} header in the baseline`);
+  return match.value;
+}
+
+const csp = parseCsp(headerValue('Content-Security-Policy'));
+
+describe('securityHeaders', () => {
+  it('sends each header the backend already sends, so the two origins agree', () => {
+    // helmet() at backend/src/main.ts:17 gives mashov-api.mitya.dev all of
+    // these. The frontend shipping none of them is the actual finding behind
+    // this change; listing them by name is what stops one quietly going away
+    // again.
+    const keys = securityHeaders.map((h) => h.key.toLowerCase());
+
+    expect(keys).toContain('content-security-policy');
+    expect(keys).toContain('strict-transport-security');
+    expect(keys).toContain('x-content-type-options');
+    expect(keys).toContain('x-frame-options');
+    expect(keys).toContain('referrer-policy');
+    expect(keys).toContain('cross-origin-opener-policy');
+    expect(keys).toContain('cross-origin-resource-policy');
+    expect(keys).toContain('permissions-policy');
+  });
+
+  it('names each header exactly once', () => {
+    // Next merges nothing here -- it emits the list as given, so a duplicate
+    // key arrives as two header lines. Two CSP lines are intersected by the
+    // browser, which turns a careless copy-paste into a policy nobody wrote.
+    const keys = securityHeaders.map((h) => h.key.toLowerCase());
+
+    expect(keys).toHaveLength(new Set(keys).size);
+  });
+
+  it('allows blob: everywhere the attachment preview points a tag at bytes', () => {
+    // THE regression this file exists to catch. AttachmentPreview renders
+    // `<img src={blob:}>` for images (:142) and `<iframe src={blob:}>` for PDFs
+    // (:155); a `default-src 'self'` with no blob: in these two directives
+    // kills both previews silently -- no error, just an empty box. The
+    // component carries its own note saying so; this is that note, enforced.
+    expect(csp['img-src']).toContain('blob:');
+    expect(csp['frame-src']).toContain('blob:');
+  });
+
+  it('allows data: images, which is how a docx renders its embedded pictures', () => {
+    // DocxPreview.tsx:156 inlines embedded images as data: URLs rather than
+    // blob: ones. Same failure mode, different scheme.
+    expect(csp['img-src']).toContain('data:');
+  });
+
+  it('keeps the plugin and framing sinks shut', () => {
+    // `object-src 'none'` is safe only because the preview switch is a closed
+    // allowlist that deliberately has no <object>/<embed> arm (lib/mime.ts):
+    // a blob: URL in one of those inherits this document's origin, which turns
+    // a script-bearing SVG into stored XSS with the session cookie attached.
+    // `frame-ancestors 'none'` is the clickjacking control that X-Frame-Options
+    // only approximates.
+    expect(csp['object-src']).toEqual(["'none'"]);
+    expect(csp['frame-ancestors']).toEqual(["'none'"]);
+  });
+
+  it('pins the directives that bound where injected markup can send a parent', () => {
+    // These three cost nothing -- the app posts only to itself and sets no
+    // <base> -- and they are what stops an injection that does land from
+    // reaching anywhere useful.
+    expect(csp['base-uri']).toEqual(["'self'"]);
+    expect(csp['form-action']).toEqual(["'self'"]);
+    expect(csp['default-src']).toEqual(["'self'"]);
+  });
+
+  it('allowlists analytics on exactly the directives it needs, and no others', () => {
+    // layout.tsx mounts <GoogleAnalytics> behind NEXT_PUBLIC_GA_MEASUREMENT_ID.
+    // gtag.js is fetched from googletagmanager and beacons to
+    // google-analytics; region1 is the EU collection endpoint it actually
+    // picks for Israeli traffic. Nothing else is third-party, so nothing else
+    // is listed.
+    expect(csp['script-src']).toContain('https://www.googletagmanager.com');
+    expect(csp['connect-src']).toContain('https://www.google-analytics.com');
+    expect(csp['connect-src']).toContain('https://region1.google-analytics.com');
+
+    expect(csp['default-src']).not.toContain('https://www.googletagmanager.com');
+    expect(csp['frame-src']).not.toContain('https://www.googletagmanager.com');
+  });
+
+  it('still carries unsafe-inline on script-src, which is the known debt', () => {
+    // Not an oversight and not an endorsement: /auth/sign-in is prerendered and
+    // its HTML carries per-build `self.__next_f.push(...)` streaming scripts, so
+    // hashes are unmaintainable and a nonce needs middleware on every page --
+    // which costs the prerender. ADR-0049 records the trade. This assertion is
+    // here so that removing the debt is a deliberate edit to a test that
+    // explains it, not a surprise.
+    expect(csp['script-src']).toContain("'unsafe-inline'");
+  });
+
+  it('matches the backend on HSTS, without committing the apex to preload', () => {
+    // Same max-age and includeSubDomains as helmet's default. `preload` is
+    // deliberately absent: submitting mitya.dev to the preload list binds every
+    // subdomain in the zone, two of which are not even proxied.
+    const hsts = headerValue('Strict-Transport-Security');
+
+    expect(hsts).toBe('max-age=31536000; includeSubDomains');
+    expect(hsts).not.toContain('preload');
+  });
+
+  it('denies framing on the legacy header too, for engines that predate CSP3', () => {
+    expect(headerValue('X-Frame-Options')).toBe('DENY');
+    expect(headerValue('X-Content-Type-Options')).toBe('nosniff');
+  });
+
+  it('sends no referrer at all, so a ?next= path never rides out to a school site', () => {
+    // Mirrors the backend, and is stricter than the scan suggested. It matters
+    // here specifically: the sign-in URL carries the path the parent was
+    // reaching for, and school links open web.mashov.info and t.me.
+    expect(headerValue('Referrer-Policy')).toBe('no-referrer');
+  });
+
+  it('denies the device permissions this app never asks for', () => {
+    const permissions = headerValue('Permissions-Policy');
+
+    for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb']) {
+      expect(permissions).toContain(`${feature}=()`);
+    }
+  });
+
+  it('writes every CSP directive in a form a browser will actually parse', () => {
+    // An empty segment from a stray `;;` or a trailing separator, and a
+    // directive whose name carries a capital or an underscore, are both
+    // silently dropped rather than rejected.
+    const raw = headerValue('Content-Security-Policy');
+
+    expect(raw).not.toMatch(/;\s*;/);
+    expect(raw.trim()).not.toMatch(/;$/);
+    for (const name of Object.keys(csp)) {
+      expect(name).toMatch(/^[a-z][a-z0-9-]*$/);
+    }
+  });
+});
