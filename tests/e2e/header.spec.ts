@@ -478,4 +478,32 @@ test.describe('app header', () => {
 
     await expect(page.getByTestId('app-header')).toHaveCount(0);
   });
+  test('offers a skip link on the first Tab, and moves focus to the content', async ({
+    page,
+  }) => {
+    // The whole point of a skip link is keyboard order, which only a real
+    // engine can tell us: jsdom has no sequential focus navigation, so
+    // AppShell.test.tsx can assert the link exists and where it sits in the
+    // DOM, but not that Tab reaches it first or that following it moves focus.
+    //
+    // Focus is the assertion, not the scroll position. `<main>` carries
+    // `tabIndex={-1}` precisely so that activating the link moves focus there;
+    // without it the browser scrolls and leaves focus on the link, so the next
+    // Tab goes straight back into the header the user just skipped.
+    await page.goto('/home');
+    await expect(page.getByTestId('app-header')).toBeVisible();
+
+    await page.locator('body').press('Tab');
+
+    const skip = page.getByTestId('skip-to-main');
+    await expect(skip).toBeFocused();
+    // Hidden until focused, shown once it is -- the reason it is moved by a
+    // transform rather than `display: none`, which would drop it out of the
+    // focus order entirely.
+    await expect(skip).toBeVisible();
+
+    await skip.press('Enter');
+
+    await expect(page.locator('#main')).toBeFocused();
+  });
 });

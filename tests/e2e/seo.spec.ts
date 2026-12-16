@@ -71,4 +71,45 @@ test.describe('SEO metadata and crawler policy', () => {
       expectNoindexNofollow(html);
     }
   });
+  test('sign-in keeps the og fields its own openGraph block would replace', async ({
+    request,
+  }) => {
+    // Next does not deep-merge `openGraph`: a page that declares the key
+    // replaces the root layout's resolved object entirely. /auth/sign-in
+    // declares one, and it is the only page a crawler ever reaches, so these
+    // four are restated in its metadata rather than inherited. Dropping any of
+    // them is invisible except here.
+    const html = await getResponseBody(request, '/auth/sign-in');
+
+    expect(html).toContain('property="og:type" content="website"');
+    expect(html).toContain('property="og:locale" content="he_IL"');
+    expect(html).toContain('property="og:site_name" content="מרכז הורים"');
+  });
+
+  test('sign-in advertises a card image at its real dimensions', async ({ request }) => {
+    const html = await getResponseBody(request, '/auth/sign-in');
+
+    expect(html).toContain('property="og:image"');
+    expect(html).toContain('/opengraph-image');
+    expect(html).toContain('property="og:image:width" content="1200"');
+    expect(html).toContain('property="og:image:height" content="630"');
+  });
+
+  test('the card image is a real PNG, served to an anonymous fetch', async ({ request }) => {
+    // The status check matters as much as the bytes: this route sits behind the
+    // same middleware as every page, and every social crawler fetches it with
+    // no cookie. Gated, it answered 307 to an HTML sign-in page.
+    // auth.spec.ts covers the unauthenticated case in the project that has no
+    // session at all; this covers the content.
+    const response = await request.get('/opengraph-image');
+
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('image/png');
+
+    const body = await response.body();
+    expect(body.byteLength).toBeGreaterThan(1000);
+    // PNG magic number -- proof it is an image and not an error page with an
+    // optimistic content-type.
+    expect([...body.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
 });

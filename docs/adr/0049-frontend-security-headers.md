@@ -70,11 +70,36 @@ injection from reaching anywhere useful, and all of them ship:
 | `form-action` | `'self'` | Stops an injected form posting the session somewhere else |
 | `default-src` | `'self'` | Everything not named below |
 | `connect-src` | `'self'` + analytics | Bounds exfiltration to hosts we list |
-| `upgrade-insecure-requests` | — | No mixed content |
 
 `'unsafe-inline'` on `script-src` does weaken the one directive it is on. It
 does not weaken the others, and the gap between "no CSP at all" and "a CSP whose
 `script-src` is permissive" is most of the value.
+
+### `upgrade-insecure-requests` is deliberately absent
+
+It was in the first draft of this policy, and it cost a full e2e run: **304 of
+377 tests failed.**
+
+The directive rewrites every subresource *and every `fetch`* to `https://`, and
+browsers exempt only `localhost` from that. Production is served over HTTPS
+behind Cloudflare, so there is nothing for it to upgrade there — but the
+docker-compose stack answers on `http://frontend:3000`, a plain-HTTP origin that
+is not localhost. Every same-origin API call was rewritten to a port with no TLS
+listener. The shell rendered, the nav rendered, and no data ever arrived.
+
+The distribution of failures is what identified it: every spec that drives a
+browser failed, and every spec that only calls `request.get()` passed, because a
+raw HTTP fetch ignores CSP entirely.
+
+It buys nothing in exchange. Every subresource in this app is either a
+same-origin relative URL or an explicit `https://` analytics host, so there is
+no `http://` reference to upgrade, and HSTS already pins the document to HTTPS
+in production.
+
+The general rule it leaves behind — **no directive may make the policy
+environment-dependent** — is now a unit test of its own. A CSP that behaves
+differently in docker-compose than in production is a CSP whose bugs are found
+in production.
 
 ### `blob:` in `img-src` and `frame-src` is load-bearing
 
@@ -86,12 +111,20 @@ preview with no console error and no visible cause — just an empty frame. The
 component carried a note saying so before this change; that note is now a unit
 test, and `tests/e2e/attachments.spec.ts` proves the pixels.
 
+`connect-src` carries `blob:` as well. The app never fetches its own object
+URLs -- it assigns them to `src` -- but `attachments.spec.ts` does, to prove a
+PDF blob carries the *resolved* content type rather than
+`application/octet-stream`, which is the difference between Chromium opening its
+PDF viewer and showing a blank frame. Leaving it out silently removed the
+suite's ability to check that. A `blob:` URL is same-origin and readable only by
+the document that created it, so this permits no egress.
+
 `object-src 'none'` stays hard despite the same note listing it, because the
 preview switch in `lib/mime.ts` is a closed allowlist that deliberately has no
 `<object>`/`<embed>` arm: a `blob:` URL in one of those inherits this document's
 origin for scripting, which would turn a script-bearing SVG into stored XSS with
-the session cookie attached. The e2e suite is what settled this rather than
-either comment.
+the session cookie attached. The e2e suite settled this rather than either comment: with
+`object-src 'none'` live, the PDF arm renders and `attachments.spec.ts` passes.
 
 ### The headers live in the repo, not on the zone
 

@@ -65,6 +65,12 @@ describe('securityHeaders', () => {
     // component carries its own note saying so; this is that note, enforced.
     expect(csp['img-src']).toContain('blob:');
     expect(csp['frame-src']).toContain('blob:');
+    // And reading one back. The app does not fetch its own object URLs, but
+    // attachments.spec.ts does, to prove a PDF blob carries the resolved
+    // content type -- Chromium shows a blank frame for application/octet-stream
+    // rather than opening its viewer. Same-origin and unreadable by anyone
+    // else, so this grants no egress.
+    expect(csp['connect-src']).toContain('blob:');
   });
 
   it('allows data: images, which is how a docx renders its embedded pictures', () => {
@@ -157,6 +163,35 @@ describe('securityHeaders', () => {
     expect(raw.trim()).not.toMatch(/;$/);
     for (const name of Object.keys(csp)) {
       expect(name).toMatch(/^[a-z][a-z0-9-]*$/);
+    }
+  });
+
+  it('does not upgrade insecure requests, which would break every non-HTTPS origin', () => {
+    // Measured, the expensive way: with `upgrade-insecure-requests` in the
+    // policy, 304 of 377 e2e tests failed. The directive rewrites subresources
+    // AND fetches to https://, and browsers exempt only `localhost`. The
+    // docker-compose stack serves on `http://frontend:3000` -- plain HTTP and
+    // not localhost -- so every API call went to a port with no TLS listener,
+    // the shell rendered, and no data ever loaded.
+    //
+    // It would buy nothing in return: every subresource here is a same-origin
+    // relative URL or an explicit https:// analytics host, and HSTS already
+    // pins the document to HTTPS in production.
+    expect(csp).not.toHaveProperty('upgrade-insecure-requests');
+  });
+
+  it('keeps every directive scheme-agnostic, so one policy fits every environment', () => {
+    // The lesson from the directive above, generalised. A policy that names
+    // `https://` for its own origin, or upgrades to it, ships a different app
+    // in docker-compose than in production -- which is exactly the class of bug
+    // that cost a full e2e run. Third-party hosts are a different matter: they
+    // are genuinely HTTPS-only, so they stay fully qualified.
+    const ownOriginSources = Object.values(csp)
+      .flat()
+      .filter((source) => !source.startsWith('https://'));
+
+    for (const source of ownOriginSources) {
+      expect(source).not.toMatch(/^http:/);
     }
   });
 });

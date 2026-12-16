@@ -50,6 +50,19 @@ const CSP_DIRECTIVES: Record<string, readonly string[]> = {
   'font-src': ["'self'"],
   'connect-src': [
     "'self'",
+    // Reading back a blob this page itself created. The app does not do this
+    // today -- it assigns object URLs to `src` and never fetches one -- but
+    // `attachments.spec.ts` does, to prove that a PDF blob carries the
+    // *resolved* content type rather than `application/octet-stream`, which is
+    // the difference between Chromium opening its PDF viewer and showing a
+    // blank frame. Without this the CSP silently removed the suite's ability to
+    // check that.
+    //
+    // It grants nothing an attacker could use: a `blob:` URL is same-origin and
+    // only readable by the document that created it, so this permits no network
+    // egress and no cross-origin read. `connect-src` still names every real
+    // destination explicitly.
+    'blob:',
     'https://www.google-analytics.com',
     'https://region1.google-analytics.com',
     'https://www.googletagmanager.com',
@@ -58,7 +71,21 @@ const CSP_DIRECTIVES: Record<string, readonly string[]> = {
   'frame-src': ["'self'", 'blob:'],
   'worker-src': ["'self'", 'blob:'],
   'manifest-src': ["'self'"],
-  'upgrade-insecure-requests': [],
+  // NO `upgrade-insecure-requests`, and this is not an oversight -- it was
+  // measured. The directive rewrites every subresource and fetch to https://,
+  // and browsers exempt only `localhost` from that. Production is served over
+  // HTTPS behind Cloudflare, so it has nothing to upgrade there; but the
+  // docker-compose stack answers on `http://frontend:3000`, a plain-HTTP origin
+  // that is NOT localhost, so every same-origin API call was rewritten to a
+  // port with no TLS listener. The shell rendered and no data ever arrived:
+  // 304 of 377 e2e tests failed, every one of them a test that drives a
+  // browser, while the header assertions passed because `request.get()` ignores
+  // CSP.
+  //
+  // It buys nothing here in exchange: every subresource in this app is either
+  // a same-origin relative URL or an explicit https:// analytics host, so there
+  // is no http:// reference for it to upgrade, and HSTS already pins the
+  // document itself to HTTPS in production.
 };
 
 /** Serialised so that no directive can pick up a stray or trailing `;`. */

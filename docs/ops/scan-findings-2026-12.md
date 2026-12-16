@@ -118,7 +118,7 @@ account — Mashov sends that code, not this app.
 
 ## Found while fixing, not in the report
 
-Three problems the scanner could not see, each caught by measuring rather than
+Four problems the scanner could not see, each caught by measuring rather than
 by reading the plan:
 
 1. **`/opengraph-image` was behind the auth gate.** The generated card answered
@@ -131,7 +131,13 @@ by reading the plan:
    the only page a crawler can reach — lost `og:type`, `og:locale`,
    `og:site_name` *and* the file-convention `og:image`. Confirmed both ways
    round against a real build.
-3. **Satori renders Hebrew mirrored.** The renderer behind `next/og` implements
+3. **`upgrade-insecure-requests` breaks every non-HTTPS environment.** It was
+   in the first draft of the CSP and cost a full e2e run — 304 of 377 tests
+   failed. The directive rewrites subresources *and fetches* to `https://`, and
+   browsers exempt only `localhost`; the compose stack answers on
+   `http://frontend:3000`. Production, behind Cloudflare, would never have shown
+   it. See [ADR-0049](../adr/0049-frontend-security-headers.md).
+4. **Satori renders Hebrew mirrored.** The renderer behind `next/og` implements
    no bidi algorithm, and `direction: 'rtl'` does not help. The card read
    `םירוה זכרמ`. Visible only by rendering the PNG and looking at it — there is
    no error and no warning. See `frontend/src/lib/satori-bidi.ts`.
