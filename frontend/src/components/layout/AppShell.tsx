@@ -18,6 +18,19 @@ export function AppShell({ children }: AppShellProps) {
     // `lg:ps-rail` is the side rail's gutter. Logical, so under RTL the gutter
     // sits on the right -- the same edge the rail moves to.
     <div className="flex min-h-dvh flex-col lg:ps-rail">
+      {/* FIRST CHILD, deliberately. `AppHeader` renders a child switcher and a
+          menu trigger ahead of `<main>`, so without this a keyboard user tabs
+          through the same chrome on every page before reaching the content. A
+          skip link placed after the thing it skips is decoration.
+
+          It is in the layout flow rather than `absolute`, and `.skip-link`
+          (globals.css, @layer components) collapses it to zero height until it
+          takes focus -- so it costs no space while hidden and pushes nothing
+          when shown. Logical insets, like everything else here, so it lands on
+          the right edge under RTL. */}
+      <a href="#main" className="skip-link" data-testid="skip-to-main">
+        דילוג לתוכן הראשי
+      </a>
       <AppHeader />
       {/* BELOW the header, and deliberately not sticky: it scrolls away under
           it, and the header has no geometry to keep in sync with it.
@@ -36,7 +49,11 @@ export function AppShell({ children }: AppShellProps) {
         `min-h-dvh` flex column that `body` already scrolls, so `pb-nav` padded
         the inner one and the last card could still sit under the fixed bar.
       */}
-      <main className="flex-1 pb-nav">
+      {/* `id` is the skip link's target above. `tabIndex={-1}` is what makes
+          the jump actually move focus: without it the browser scrolls to the
+          anchor but leaves focus on the link, so the next Tab returns to the
+          header and the skip has achieved nothing for a keyboard user. */}
+      <main id="main" tabIndex={-1} className="flex-1 pb-nav">
         <div className="relative isolate">
           <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-primary/6 to-transparent" />
           {children}

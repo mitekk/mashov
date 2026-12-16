@@ -95,4 +95,31 @@ describe('globals.css and tailwind.config.ts', () => {
     expect(css).toContain('.scrollbar-hide');
     expect(css).toMatch(/\.scrollbar-hide::-webkit-scrollbar\s*\{\s*display:\s*none/);
   });
+  it('keeps the skip link out of sight and out of the layout until it is focused', () => {
+    // The link is the shell's first child, so anything that leaves it visible
+    // puts a stray bar above the header on every page. `transform` and not
+    // `display: none` or `visibility: hidden`: both of those remove it from the
+    // focus order, which is the one thing it exists to be in. It is also
+    // `fixed`, so the hidden state reserves no space and the shown state
+    // pushes the header nowhere.
+    const base = /\.skip-link\s*\{([^}]*)\}/.exec(css);
+    expect(base).not.toBeNull();
+    expect(base![1]).toMatch(/position:\s*fixed/);
+    expect(base![1]).not.toMatch(/display:\s*none/);
+    expect(base![1]).not.toMatch(/visibility:\s*hidden/);
+
+    const focused = /\.skip-link:focus\s*\{([^}]*)\}/.exec(css);
+    expect(focused).not.toBeNull();
+    expect(focused![1]).toMatch(/translate/);
+  });
+
+  it('stacks the focused skip link above the sticky header it skips', () => {
+    // AppHeader is `z-40`. A skip link below that is focusable, announced, and
+    // invisible underneath the header -- the worst of both.
+    const base = /\.skip-link\s*\{([^}]*)\}/.exec(css);
+    const zIndex = /z-index:\s*(\d+)/.exec(base![1]);
+
+    expect(zIndex).not.toBeNull();
+    expect(Number(zIndex![1])).toBeGreaterThan(40);
+  });
 });
