@@ -160,3 +160,38 @@ describe('securityHeaders', () => {
     }
   });
 });
+
+/**
+ * …and the wiring that puts them on the wire.
+ *
+ * A perfectly correct list that `next.config.ts` never hands to Next protects
+ * nothing, and that failure is invisible in the module's own tests. Covered
+ * here, next to the list, the way `app/globals.test.ts` covers globals.css and
+ * the tailwind config that interacts with it.
+ *
+ * The e2e suite proves the headers reach a real response; this proves the
+ * config asks for them at all, deterministically and in under a second.
+ */
+describe('next.config.ts', () => {
+  it('serves the baseline on every path', async () => {
+    const { default: nextConfig } = await import('../../next.config');
+
+    expect(nextConfig.headers).toBeTypeOf('function');
+    const rules = await nextConfig.headers!();
+
+    // One rule, matching everything. `/:path*` and not `/(.*)`: Next's own
+    // documented form, and it matches the bare `/` too.
+    expect(rules).toHaveLength(1);
+    expect(rules[0].source).toBe('/:path*');
+    expect(rules[0].headers).toEqual(securityHeaders.map((h) => ({ ...h })));
+  });
+
+  it('stops advertising the framework in every response', async () => {
+    // `x-powered-by: Next.js` tells a scanner which CVE list to try first. It
+    // is on by default, so this is an explicit opt-out, not a default worth
+    // trusting.
+    const { default: nextConfig } = await import('../../next.config');
+
+    expect(nextConfig.poweredByHeader).toBe(false);
+  });
+});
