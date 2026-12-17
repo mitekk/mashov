@@ -122,6 +122,78 @@ test.describe('security headers', () => {
     expect(headers['referrer-policy']).toContain('no-referrer');
   });
 
+  test('the auth routes are not storable, overriding the prerender lifetime', async ({
+    request,
+  }) => {
+    // THE CLAIM THIS TEST EXISTS TO FALSIFY. It is widely repeated -- and Next's
+    // own older docs say -- that a `Cache-Control` set in `next.config` is
+    // overwritten for App Router pages. In 15.5.29 it is not:
+    // `send-payload.js:59` only sets the computed value when the response does
+    // not already carry one. But reading the source is not measuring it, and
+    // `/auth/sign-in` is prerendered (`x-nextjs-prerender: 1`), so without the
+    // guard this answers `s-maxage=31536000` -- the single most important
+    // assertion in this file, because it is the one a Next upgrade can quietly
+    // reverse.
+    for (const path of ['/auth/sign-in', '/auth/forgot-password']) {
+      const headers = await headersFor(request, path);
+      expect(headers['cache-control'], `cache-control on ${path}`).toBe('no-store');
+    }
+  });
+
+  test('covers the add-school page too, which is not under /auth', async ({ request }) => {
+    // The criterion in `noStoreHeaders` is "handles a credential", and
+    // `/more/schools/new` collects a Mashov username and password for a second
+    // school without sharing the `/auth` prefix -- so it needs its own rule, and
+    // a second rule is the thing most likely to be dropped as redundant.
+    const headers = await headersFor(request, '/more/schools/new');
+
+    expect(headers['cache-control']).toBe('no-store');
+  });
+
+  test('keeps the whole baseline on a path that TWO rules match', async ({ request }) => {
+    // The regression a second `headers()` rule risks. If Next applied only the
+    // narrowest matching rule rather than merging all of them, `/auth/sign-in`
+    // would answer `no-store` and NO CSP -- closing this round's finding by
+    // reopening the previous round's, on the one page an anonymous scanner can
+    // reach. The test above already proves `no-store` arrives; this proves it
+    // did not arrive INSTEAD of the baseline.
+    const headers = await headersFor(request, '/auth/sign-in');
+
+    expect(headers['cache-control']).toBe('no-store');
+    expect(headers['content-security-policy']).toBeTruthy();
+    for (const [key, value] of Object.entries(REQUIRED_HEADERS)) {
+      expect(headers[key], `${key} must survive the second matching rule`).toBe(value);
+    }
+  });
+
+  test('static assets keep the immutable lifetime the no-store rule must not reach', async ({
+    request,
+  }) => {
+    // The other half of the same change. `securityHeaders` is applied at
+    // `/:path*`, assets included, so `no-store` had to go in a SECOND rule
+    // scoped to `/auth/**`. If someone folds the two lists together the headers
+    // all still arrive and nothing errors -- the only symptom is that every
+    // hashed chunk is refetched on every navigation. This is what notices.
+    const headers = await headersFor(request, await anyStaticAssetPath(request));
+
+    expect(headers['cache-control']).toContain('immutable');
+    expect(headers['cache-control']).not.toContain('no-store');
+  });
+
+  test('API responses are not storable either, which no scanner can check', async ({
+    request,
+  }) => {
+    // The finding behind the backend middleware. `/api/v1/auth/schools` answered
+    // with an `ETag` and no `Cache-Control` at all, and a response with a
+    // validator and no freshness directive is storable -- so an authenticated
+    // answer could sit in the on-disk cache of a shared device. Asserted through
+    // the proxy, because the proxy copying upstream headers is the only reason
+    // a backend-side fix reaches the browser at all.
+    const headers = await headersFor(request, '/api/v1/auth/schools');
+
+    expect(headers['cache-control']).toBe('no-store');
+  });
+
   test('no response advertises the framework', async ({ request }) => {
     const assetPath = await anyStaticAssetPath(request);
 

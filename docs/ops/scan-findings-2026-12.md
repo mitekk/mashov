@@ -171,3 +171,160 @@ by reading the plan:
   frontend reaches it over the internal docker network as `backend:3000`. It is
   header-hardened and guarded, so this is not a finding — but whether that
   hostname needs to be public at all is a separate question worth its own look.
+
+---
+
+# Round 2 — report `7ce1be8f`, 2026-12-16
+
+Second scan of the same URL. Score **75/100**: 0 critical, 0 high, **3 medium**,
+7 low, 8 info — one point above the first report, and 11 of the 18 findings are
+the first report's verbatim.
+
+## The finding behind the finding: the branch never shipped
+
+Measured before planning anything:
+
+```bash
+curl -sSD - -o /dev/null https://mashov.mitya.dev/auth/sign-in
+# cache-control: s-maxage=31536000 · x-powered-by: Next.js · cf-cache-status: DYNAMIC
+# no CSP, no HSTS, no X-Frame-Options, no X-Content-Type-Options, no Referrer-Policy
+```
+
+`origin/master` was at `ab95d81`; round one's seven commits existed only in a
+worktree, and CI has no deploy job — Coolify tracks `master`. **The scanner
+measured the pre-branch site.** Nothing about those 11 findings needed
+rethinking; they needed deploying (PR #72).
+
+Two findings did move between the reports, and both vindicate round one's
+measurements rather than contradicting them:
+
+- **"Slow response 1511 ms" is gone.** 686 ms this scan, consistent with the
+  109–346 ms samples recorded above. Dismissed on measurement in round one, and
+  it dropped out of the report on its own.
+- **One new medium appeared**, and drilling into it is where this round earned
+  its keep.
+
+## "Sensitive Page Is Cacheable" — fixed, but not where it was reported
+
+The scanner says this about `/auth/sign-in`. That page's HTML is a blank form;
+recovering it from a cache leaks nothing. But the same question asked of the
+surfaces a scanner **cannot authenticate to reach** had a much worse answer:
+
+```bash
+curl -sSD - -o /dev/null https://mashov-api.mitya.dev/api/v1/auth/schools
+# etag: W/"54889-…"     ← present
+# cache-control:         ← ABSENT
+```
+
+`helmet()` sets no `Cache-Control`, and `grep` found exactly one
+`setHeader('Cache-Control')` in the whole backend — on `GET /sync/data-version`. A
+response carrying a validator and no freshness directive is *storable*, and
+`frontend/src/app/api/v1/[...path]/route.ts:121` rebuilds its response from
+`new Headers(upstream.headers)`, stripping only hop-by-hop plus
+`content-encoding`/`content-length` — so "no Cache-Control" propagated intact to
+the browser. **A child's grades, homework, behaviour records and private
+messages could sit in the browser's on-disk cache of a shared device.** That is
+the real finding, on the endpoints that actually carry data, and no external
+scanner will ever report it.
+
+### What is deliberately NOT no-store
+
+The scanner named a header on an HTML document, and that header still ships on
+every route outside `/auth/**` and `/more/schools/new`: the authenticated page
+shells (`/home`, `/children/[studentGuid]`, `/inbox/[conversationId]`) are thin
+server wrappers around client components, so they are prerendered and carry
+`s-maxage=31536000` like sign-in did. That is intentional, not an oversight:
+
+- those documents contain **no personal data** — every byte a parent reads
+  arrives from `/api/v1/**`, which is now `no-store` end to end;
+- they all set `robots: { index: false }`;
+- `cf-cache-status` is `DYNAMIC`, so nothing is being served from a shared cache
+  today anyway.
+
+So "fixed at the real cause" means the data is no longer storable. The *shells*
+still are, and recovering one from a cache yields the same empty skeleton a
+signed-out visitor gets. If that judgement ever stops holding — a shell that
+server-renders a child's name, say — it needs revisiting.
+
+Fixed at the backend (`common/middleware/cache-control.middleware.ts`), not at
+the proxy: `mashov-api.mitya.dev` is publicly reachable on its own hostname, so
+a proxy-only fix would leave the direct host exposed. See ADR-0050 for why
+blanket-by-default. The auth routes got their own narrow
+`/auth/:path*` rule in `next.config.ts` — deliberately **not** an addition to
+`securityHeaders`, which is applied at `/:path*` and would have put `no-store`
+on every immutable asset under `/_next/static/**`.
+
+## Verdicts
+
+| Finding | Severity | Verdict | Evidence |
+|---|---|---|---|
+| CSP, HSTS, XFO, XCTO, Referrer, Permissions, COOP, CORP, X-Powered-By, og:image, skip link (11) | medium–info | **Already fixed — needed shipping** | All committed in round one; the live site was pre-branch. PR #72 |
+| Sensitive page is cacheable | medium | **Fixed, at the real cause** | Sign-in HTML is a blank form. `/api/v1/*` sent no `Cache-Control` at all — see above |
+| Missing skip link | low | **Fixed — deeper than reported** | Round one covered `AppShell` only. `CenteredShell` rendered **no `<main>` at all**, so sign-in, syncing, Telegram setup and add-school had no landmark, not merely no link to one |
+| No real 404 | low | **Fixed — the real gap, not the reported one** | Anonymous `/x` → 307 → sign-in → 200, so the status the scanner saw is still a gate artifact. But there was **no `not-found.tsx` and no `error.tsx` anywhere**: a signed-in parent on a dead link got Next's English 404 inside an RTL Hebrew app, and a render error had no boundary at all — which `.claude/rules/frontend.md` requires |
+| No-mail domain not hardened | low | **Fixed** | Null MX and SPF added; see below |
+| Brotli not used | info | **Dismissed — re-measured, third time** | br is *larger* than gzip here. Numbers below |
+| Render-blocking `polyfills.js` | low | **Dismissed, unchanged** | The tag is `noModule`; module-supporting browsers never fetch it |
+| Too many JS files | info | **Dismissed, unchanged** | 16 files over HTTP/2; the report concedes the count matters less |
+| Cross-Origin-Embedder-Policy | info | **Omitted, unchanged** | No cross-origin isolation need. ADR-0049 |
+| Slow response | info | **Resolved itself** | 1511 ms → 686 ms; dropped from the report |
+
+### Brotli, measured a third time
+
+```bash
+A=/_next/static/chunks/polyfills-42372ed130431b0a.js
+curl -sS -H 'Accept-Encoding: br'   -o /dev/null -w '%{size_download}\n' "https://mashov.mitya.dev$A"
+curl -sS -H 'Accept-Encoding: gzip' -o /dev/null -w '%{size_download}\n' "https://mashov.mitya.dev$A"
+```
+
+| Measurement | brotli | gzip | brotli is |
+|---|---|---|---|
+| Round 1 | 40,550 B | 39,627 B | 2.3% **worse** |
+| Round 2, first sample | 40,731 B | 39,627 B | 2.8% **worse** |
+| Round 2, re-measured 2026-12-17 | 40,550 B | 39,627 B | 2.3% **worse** |
+
+Three independent measurements, same direction every time: Cloudflare
+recompresses at a low quality setting while Next's own gzip is level 6+. The
+brotli size varies by ~180 B between samples (Cloudflare's quality level is not
+fixed); gzip does not vary at all, because it comes from the origin. There is
+nothing here to enable — the zone's `brotli` setting is already `on`.
+
+### DNS, now applied
+
+Approved and executed this round, on zone `mitya.dev`
+(`63687f9d656b0269b99c92d5a85e3e4e`):
+
+```bash
+dig +short MX  mashov.mitya.dev @1.1.1.1   # 0 .
+dig +short TXT mashov.mitya.dev @1.1.1.1   # "v=spf1 -all"
+```
+
+No `_dmarc.mashov.mitya.dev`: `_dmarc.mitya.dev` is
+`v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s`, and `sp=reject` binds
+subdomains.
+
+## What a third report will still say, by design
+
+Two findings persist on purpose, and neither is open work:
+
+- **"No real 404"** — the gate answers before a 404 can happen, anonymously. The
+  404 page is real and returns a real 404; a scanner without a session cannot
+  reach it.
+- **"Render-Blocking Resource"** — the `noModule` polyfill, which no browser
+  that can run this app will fetch.
+
+## Found while fixing, round 2
+
+- **The admin surface still has no `<main>`.** `AdminFeedbackPageClient` and
+  `AdminFeedbackDetailClient` are standalone by design — no `AppShell`, no
+  `CenteredShell`, `dir="ltr"`, English labels — so the landmark fix does not
+  reach them. Out of scope here (they are an operator surface, not a parent's),
+  but it is the same defect.
+- **`global-error.tsx` is still absent.** `error.tsx` covers the route tree,
+  which is every page; a root-layout render failure still falls through to
+  Next's default. It replaces `<html>` and `<body>` wholesale, so it can use
+  neither the shell, the fonts nor the theme bootstrap — its own piece of work.
+- **Whether `mashov-api.mitya.dev` needs to be publicly reachable at all.**
+  Round one flagged this; this round sharpens it, since the backend being
+  directly reachable is exactly why the cache fix had to live there rather than
+  in the proxy. Still its own question.

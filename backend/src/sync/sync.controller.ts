@@ -462,6 +462,12 @@ export class SyncController {
    * a stale version indefinitely, and the probe then reports "no change"
    * forever -- a staleness bug inside the fix for staleness.
    *
+   * It is now also REDUNDANT: `noStore` in main.ts sets the same value on every
+   * response. Kept rather than deleted, because this call was added for a
+   * measured reason and the blanket default is a posture that a future ADR
+   * could reverse; this route would then silently lose a guarantee it depends
+   * on. Redundant, not wrong.
+   *
    * Reaches `sync_run` ONLY through the injected service, never through
    * `this.prisma`: see the note at this endpoint's `describe` block.
    *

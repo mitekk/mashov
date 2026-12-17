@@ -5,6 +5,7 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
+import { noStore } from './common/middleware/cache-control.middleware';
 
 async function bootstrap(): Promise<void> {
   // First statement on purpose: before any cron or sync task can write a
@@ -15,6 +16,17 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
 
   app.use(helmet());
+  // Pathless, so it is mounted at `/` and covers every route including
+  // `/health` -- `setGlobalPrefix` governs route registration and
+  // `MiddlewareConsumer` paths, not `app.use`, so its position relative to this
+  // call changes nothing. The ordering that DOES matter is that this runs
+  // before any handler, which is what lets a route with a real reason to be
+  // cacheable override it with its own `res.setHeader`.
+  //
+  // helmet sets no `Cache-Control` of its own; without this an authenticated
+  // response carries an ETag and no freshness directive, which makes it
+  // storable on disk. See the middleware's own comment and ADR-0050.
+  app.use(noStore);
 
   const corsOrigin = process.env.CORS_ORIGIN;
   app.enableCors({

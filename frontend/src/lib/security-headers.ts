@@ -162,3 +162,54 @@ export const securityHeaders: readonly SecurityHeader[] = [
     value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
   },
 ];
+
+/**
+ * `no-store`, for the auth routes only.
+ *
+ * WHY A SEPARATE EXPORT AND A SEPARATE RULE. `securityHeaders` above is applied
+ * at `/:path*`, which deliberately includes `/_next/static/**` -- hashed,
+ * immutable assets whose year-long cache lifetime is the whole point of
+ * content-hashed filenames. Adding `no-store` to that list would send it on
+ * every asset too and make the browser re-download the entire bundle on every
+ * navigation. These two lists must therefore stay two lists with two sources.
+ *
+ * WHY THESE ROUTES. The criterion is "handles a credential, a token or a code",
+ * and it is meant literally. All six of `/auth/**` qualify -- sign-in,
+ * complete-setup, forgot-password, reset-password, mfa and syncing -- and so
+ * does `/more/schools/new`, which collects a Mashov username and password for a
+ * second school (`AddSchoolPageClient.tsx:32-33`, `type="password"` at :209).
+ * It is listed separately because it does not share their path segment; a
+ * criterion stated here and then not applied would be worse than a narrower one
+ * honestly described.
+ *
+ * A scan flagged `/auth/sign-in` specifically. That page's own HTML is a blank
+ * form, so the finding as reported is thin -- and the same is true of
+ * add-school, which is a client component. The routes that carry a reset token
+ * in the URL are the ones that are not thin. A blanket rule over the `/auth`
+ * segment costs nothing and cannot be defeated by someone adding a seventh
+ * route under it.
+ *
+ * WHY THIS WORKS IN PRODUCTION, WHICH IS WIDELY CLAIMED OTHERWISE. The
+ * often-repeated rule -- and Next's own older docs -- say a `Cache-Control` set
+ * in `next.config` is overwritten for App Router pages. In the installed
+ * 15.5.29 it is not: `node_modules/next/dist/server/send-payload.js:59` reads
+ *
+ *     // If cache control is already set on the response we don't
+ *     // override it to allow users to customize it via next.config
+ *     if (cacheControl && !res.getHeader('Cache-Control')) {
+ *
+ * and `base-server.js:1041` routes App Router renders through that same
+ * `sendRenderResult`. Reading the source is not the same as measuring it,
+ * though -- `upgrade-insecure-requests` also looked right on paper -- so
+ * `tests/e2e/security-headers.spec.ts` asserts the value on the wire, against a
+ * real production build in the container. If a future Next drops that guard,
+ * that test fails and the fallback is `middleware.ts`, which already runs on
+ * `/auth/**` and returns `NextResponse.next()` there.
+ */
+export const noStoreHeaders: readonly SecurityHeader[] = [
+  // `no-store` alone, not the `no-cache, no-store, must-revalidate` cargo cult:
+  // `no-store` already forbids writing the response down anywhere, which makes
+  // the other two unreachable. `private` would be weaker, not additive -- it
+  // bars shared caches and says nothing about the browser's own disk.
+  { key: 'Cache-Control', value: 'no-store' },
+];

@@ -1,6 +1,6 @@
 import type { NextConfig } from 'next';
 import { version as packageVersion } from './package.json';
-import { securityHeaders } from './src/lib/security-headers';
+import { noStoreHeaders, securityHeaders } from './src/lib/security-headers';
 
 /**
  * Which build the parent is running, inlined into the bundle.
@@ -52,7 +52,22 @@ const nextConfig: NextConfig = {
    *    renders an API response as one.
    */
   async headers() {
-    return [{ source: '/:path*', headers: securityHeaders.map((h) => ({ ...h })) }];
+    return [
+      { source: '/:path*', headers: securityHeaders.map((h) => ({ ...h })) },
+      // A SECOND rule, never an addition to the first. `securityHeaders` is
+      // applied at `/:path*` -- static assets included -- so putting
+      // `Cache-Control: no-store` in that list would strip the immutable
+      // lifetime off every hashed chunk under `/_next/static/**` and make the
+      // browser refetch the whole bundle on each navigation. Narrow source,
+      // separate list. See `noStoreHeaders` for the criterion these match.
+      { source: '/auth/:path*', headers: noStoreHeaders.map((h) => ({ ...h })) },
+      // Not under `/auth`, but it collects a Mashov username and password for a
+      // second school, which is the same criterion. Listed rather than folded
+      // into a looser pattern: `/more/:path*` would cover the settings and
+      // school-links pages too, which hold no credential and are the app's most
+      // navigated-to surfaces.
+      { source: '/more/schools/new', headers: noStoreHeaders.map((h) => ({ ...h })) },
+    ];
   },
 };
 
