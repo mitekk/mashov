@@ -213,22 +213,49 @@ export function useAttachmentBlob(
     return new Blob([rawBlob], { type: mimeType });
   }, [rawBlob, mimeType]);
 
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  /**
+   * The url is stored WITH the blob it was made from, and read back only when
+   * that blob is still the current one.
+   *
+   * This pairing is the whole point. `previewKind` is a `useMemo` — it is
+   * recomputed during the render that first sees a new file. The url is state
+   * written from an effect, which runs after that render has already been
+   * committed to the DOM. So a plain `string | null` here is stale for exactly
+   * one commit whenever a file's bytes are available synchronously, which is
+   * what TanStack does for a file already in the cache (`staleTime: Infinity`):
+   * the attachment viewer's next/prev then commits one render carrying the NEW
+   * file's kind and the OLD file's url.
+   *
+   * That is not a cosmetic flicker. `AttachmentPreview` renders
+   * `<iframe src={objectUrl}>` for `previewKind === 'pdf'`, and an iframe
+   * pointed at `.docx` bytes is not a blank frame — Chrome downloads it. The
+   * reported symptom was a Word file saving itself to disk while the parent
+   * was only paging through attachments.
+   *
+   * Returning `null` for that commit routes it into the loading branch below
+   * (`blob && !objectUrl`), so the viewer shows the spinner it would have
+   * shown anyway, one frame longer.
+   */
+  const [urlEntry, setUrlEntry] = useState<{ blob: Blob; url: string } | null>(null);
 
   useEffect(() => {
     if (!blob) {
-      setObjectUrl(null);
+      setUrlEntry(null);
       return;
     }
 
     const url = URL.createObjectURL(blob);
-    setObjectUrl(url);
+    setUrlEntry({ blob, url });
 
     return () => {
       URL.revokeObjectURL(url);
-      setObjectUrl(null);
+      setUrlEntry(null);
     };
   }, [blob]);
+
+  // Derived during render, so it can never describe a different file than
+  // `previewKind` and `blob` do in the same commit.
+  const objectUrl = urlEntry && urlEntry.blob === blob ? urlEntry.url : null;
 
   const [text, setText] = useState<string | null>(null);
   const [isTextTruncated, setIsTextTruncated] = useState(false);
