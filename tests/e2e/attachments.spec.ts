@@ -338,6 +338,64 @@ test.describe('Attachment viewer', () => {
     await expect(viewer.list).toBeVisible();
   });
 
+  test('paging between a docx and an already-viewed pdf saves nothing to disk', async ({
+    page,
+  }) => {
+    // Reported from production, Chrome on a Mac: arrowing through a message's
+    // attachments downloaded the Word file on its own.
+    //
+    // `AttachmentPreview` renders `<iframe src={objectUrl}>` for a pdf, and an
+    // iframe pointed at docx bytes is a DOWNLOAD in Chrome, not a blank frame.
+    // The url came from state written in an effect while `previewKind` came
+    // from a `useMemo`, so the commit that first saw the new file carried the
+    // new KIND with the old URL. It needs the second file's bytes to be
+    // available synchronously, which is why this visits the pdf first: with
+    // `staleTime: Infinity` the revisit is served from cache with no loading
+    // render in between to hide the mismatch.
+    //
+    // Asserted as a real `download` event rather than by inspecting the
+    // iframe's src, because the event is the thing the parent actually
+    // experienced and it cannot pass for the wrong reason.
+    await gotoHomework(page, [FILES[1], DOCX_FILE]);
+    const viewer = new AttachmentViewerPage(page);
+
+    const downloads: string[] = [];
+    page.on('download', (download) => downloads.push(download.suggestedFilename()));
+
+    await viewer.open('file-pdf');
+    await expect(page.locator('[data-testid="attachment-preview-pdf"]')).toBeVisible();
+
+    await viewer.nextButton.click();
+    await expect(viewer.title).toHaveText(DOCX_FILE.fileName);
+    await expect(page.getByTestId('attachment-preview-docx')).toBeVisible();
+
+    // Back to the pdf, now cached. This is the transition that downloaded.
+    await viewer.previousButton.click();
+    await expect(viewer.title).toHaveText(FILES[1].fileName);
+    await expect(page.locator('[data-testid="attachment-preview-pdf"]')).toBeVisible();
+
+    // And once more, so a single lucky frame cannot pass for a fix.
+    await viewer.nextButton.click();
+    await expect(viewer.title).toHaveText(DOCX_FILE.fileName);
+    await viewer.previousButton.click();
+    await expect(viewer.title).toHaveText(FILES[1].fileName);
+
+    // Asserted on the `.docx` only, and the exclusion is measured rather than
+    // assumed. Headless Chromium ships no PDF viewer, so an iframe pointed at
+    // pdf BYTES downloads them here no matter what this app does -- those
+    // entries appear in identical numbers with the bug present and with it
+    // fixed, and the same iframe renders the document on screen in a real
+    // Chrome. A `.docx` download has no such innocent explanation: nothing in
+    // the app ever points a frame at Word bytes on purpose, so it can only be
+    // the pdf branch rendering with the previous file's url.
+    //
+    // With the bug present this list held one `.docx` per docx -> pdf
+    // transition -- two, for the sequence above.
+    const savedDocx = downloads.filter((name) => name.endsWith('.docx'));
+
+    expect(savedDocx, 'paging between attachments must never save the Word file').toEqual([]);
+  });
+
   test('attachment rows stay real links so the href keeps guarding URL construction', async ({
     page,
   }) => {
