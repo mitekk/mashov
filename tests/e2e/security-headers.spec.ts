@@ -1,9 +1,4 @@
-import {
-  test,
-  expect,
-  type APIRequestContext,
-  type PlaywrightWorkerArgs,
-} from '@playwright/test';
+import { test, expect, type APIRequestContext } from '@playwright/test';
 
 /**
  * The security-header baseline, on the wire.
@@ -55,29 +50,29 @@ async function anyStaticAssetPath(request: APIRequestContext): Promise<string> {
 }
 
 /**
- * A request context that the e2e auth bypass cannot see.
+ * A raw request, owned by nothing.
  *
- * `playwright.request.newContext()` INHERITS the project's `use` options, so a
- * context created with `{ baseURL }` alone still carries
- * `userAgent: 'mashov-e2e-browser'` and `x-mashov-e2e-auth-bypass: 1` from
- * `playwright.config.ts` -- and `middleware.ts` honours either one. Both
- * markers have to be overridden explicitly, which is what this does.
+ * These two tests need a request that is NOT authenticated and NOT marked with
+ * the e2e auth bypass, and getting that from Playwright turned out to be
+ * harder than it looks: `playwright.request.newContext()` picks up state from
+ * the project's `use` block, and two rounds of overriding the parts I could
+ * name still arrived at the gate having been passed -- in CI the 401 came back
+ * carrying an upstream `etag` and `/home` answered 200.
  *
- * This was learned the expensive way: the first version of these tests passed
- * locally and against production, and failed in CI. The difference is not the
- * test, it is `ENABLE_E2E_AUTH_BYPASS` -- unset in both places where it passed,
- * `1` in the Docker stack CI runs against. The bypass needs the env var AND a
- * marker, so neutralising the markers is what makes the test mean the same
- * thing everywhere.
+ * So this uses `fetch` directly. It has no cookie jar, no inherited headers and
+ * no relationship to `playwright.config.ts`, which is the entire requirement.
+ * `redirect: 'manual'` is what lets the 307 be observed rather than followed.
+ *
+ * Do not "modernise" this back onto an APIRequestContext. The point of these
+ * two tests is to reach a branch that every configured Playwright request is
+ * steered away from; a fixture that quietly carries the project's state
+ * produces a green test that proves nothing.
  */
-async function anonymousContext(
-  playwright: PlaywrightWorkerArgs['playwright'],
-  baseURL: string | undefined,
-): Promise<APIRequestContext> {
-  return playwright.request.newContext({
-    baseURL,
-    userAgent: 'mashov-gate-probe',
-    extraHTTPHeaders: { 'x-mashov-e2e-auth-bypass': 'deliberately-not-1' },
+async function rawGet(baseURL: string | undefined, path: string): Promise<Response> {
+  expect(baseURL, 'baseURL is required to build the absolute URL').toBeTruthy();
+  return fetch(new URL(path, baseURL).toString(), {
+    redirect: 'manual',
+    headers: { 'user-agent': 'mashov-gate-probe' },
   });
 }
 
@@ -227,55 +222,38 @@ test.describe('security headers', () => {
   });
 
   test('the gate\'s own 401 is not storable, on the one path no bypass covers', async ({
-    playwright,
     baseURL,
   }) => {
     // Found on PRODUCTION, after round 2 deployed -- not by any test here, and
     // for a structural reason worth keeping: EVERY project in
     // `playwright.config.ts` sets `userAgent: 'mashov-e2e-browser'` and
-    // `x-mashov-e2e-auth-bypass: 1`, so every other request in this suite takes
-    // the bypass branch at the top of `middleware.ts` and never reaches the
-    // unauthenticated gate below it. The whole suite is blind to that branch by
-    // construction.
+    // `x-mashov-e2e-auth-bypass: 1`, and the authenticated projects carry a
+    // `storageState` on top of that. So every other request in this suite
+    // either takes the bypass branch at the top of `middleware.ts` or arrives
+    // with a session -- either way it never reaches the unauthenticated gate
+    // below. The suite is blind to that branch by construction.
     //
-    // So this test builds its own context with both markers overridden --
-    // see `anonymousContext`, which explains why `{ baseURL }` alone is NOT
-    // enough. That is the point of the test: the `request` fixture cannot reach
-    // this code path, and a future reader who "simplifies" this back to the
-    // fixture will get a green test that proves nothing.
-    //
-    // The gate answers before the proxy route runs, so the backend's `no-store`
-    // never exists to be copied -- the absent `etag` was the tell when this was
-    // measured.
-    const anonymous = await anonymousContext(playwright, baseURL);
+    // The gate answers before the proxy route runs, so the backend's
+    // `no-store` never exists to be copied. An `etag` here is the tell that
+    // the request was NOT answered by the gate, which is why it is asserted.
+    const response = await rawGet(baseURL, '/api/v1/sync/data-version');
 
-    try {
-      const response = await anonymous.get('/api/v1/sync/data-version');
-
-      expect(response.status(), 'should be the gate, not the backend').toBe(401);
-      expect(response.headers()['etag'], 'an etag would mean this came from upstream').toBeUndefined();
-      expect(response.headers()['cache-control']).toBe('no-store');
-    } finally {
-      await anonymous.dispose();
-    }
+    expect(response.status, 'should be the gate, not the backend').toBe(401);
+    expect(
+      response.headers.get('etag'),
+      'an etag would mean this came from upstream, so the request was not anonymous',
+    ).toBeNull();
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
-  test('the gate\'s sign-in redirect is not storable either', async ({
-    playwright,
-    baseURL,
-  }) => {
+  test('the gate\'s sign-in redirect is not storable either', async ({ baseURL }) => {
     // Same gate, the page half. Its `next` parameter carries the path the
     // parent asked for, which can name a child.
-    const anonymous = await anonymousContext(playwright, baseURL);
+    const response = await rawGet(baseURL, '/home');
 
-    try {
-      const response = await anonymous.get('/home', { maxRedirects: 0 });
-
-      expect(response.status()).toBe(307);
-      expect(response.headers()['cache-control']).toBe('no-store');
-    } finally {
-      await anonymous.dispose();
-    }
+    expect(response.status, 'a 200 would mean the request carried a session').toBe(307);
+    expect(response.headers.get('location')).toContain('/auth/sign-in');
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   test('no response advertises the framework', async ({ request }) => {
