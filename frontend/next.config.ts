@@ -1,5 +1,6 @@
 import type { NextConfig } from 'next';
 import { version as packageVersion } from './package.json';
+import { securityHeaders } from './src/lib/security-headers';
 
 /**
  * Which build the parent is running, inlined into the bundle.
@@ -20,6 +21,9 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   // Inlined at build time, for client and server components alike.
   env: { NEXT_PUBLIC_APP_VERSION: appVersion },
+  // `x-powered-by: Next.js` hands a scanner the framework to look up CVEs for
+  // and tells it nothing this app needs it to know. On by default.
+  poweredByHeader: false,
   images: {
     // AVIF first, WebP fallback. Order matters: Next picks the first entry the
     // request's Accept header allows.
@@ -27,6 +31,28 @@ const nextConfig: NextConfig = {
     // One year. There is no CDN in front of this app, so every cache miss is a
     // full re-encode on the app container's own CPU.
     minimumCacheTTL: 31536000,
+  },
+  /**
+   * The security-header baseline, on every response this app renders.
+   *
+   * `/:path*` covers the bare `/` as well as every nested path, static assets
+   * under `/_next/**` included. See `src/lib/security-headers.ts` for what each
+   * header is for and, more importantly, for the two `blob:` sources the
+   * attachment preview cannot render without.
+   *
+   * Two things this does NOT reach, both deliberate:
+   *  - Redirects from `middleware.ts`. An anonymous request to a gated path is
+   *    answered 302 before it becomes a page, so it carries none of these; the
+   *    `/auth/sign-in` it lands on carries all of them. A redirect has no
+   *    document for a policy to govern.
+   *  - The upstream's own headers on `/api/v1/**`. That route handler copies
+   *    the backend response's headers wholesale, and the backend runs helmet,
+   *    so those paths were already covered and may now answer with two values
+   *    for a few of these. Harmless: CSP governs a document, and nothing
+   *    renders an API response as one.
+   */
+  async headers() {
+    return [{ source: '/:path*', headers: securityHeaders.map((h) => ({ ...h })) }];
   },
 };
 

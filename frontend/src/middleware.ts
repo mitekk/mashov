@@ -35,6 +35,10 @@ const PUBLIC_FILES = [
   '/favicon.ico',
   '/favicon.svg',
   '/manifest.json',
+  // The generated Open Graph card (app/opengraph-image.tsx). Every social
+  // crawler that unfurls a link fetches this anonymously, so gated it answers
+  // 307 to an HTML sign-in page and the card never renders anywhere.
+  '/opengraph-image',
 ];
 
 function isPublicPath(pathname: string): boolean {

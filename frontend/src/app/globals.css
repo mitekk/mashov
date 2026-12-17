@@ -527,6 +527,44 @@
     overflow: hidden;
     overflow-wrap: anywhere;
   }
+
+  /* Keyboard skip link, parked off the top of the viewport until it is focused.
+     Rendered as the FIRST child of `AppShell`, ahead of the header's child
+     switcher and menu trigger.
+
+     `transform` and not `display: none`, `visibility: hidden` or `sr-only`:
+     the first two take the link out of the focus order, which is the only
+     place it does any work at all, and `sr-only`'s 1px box would still have to
+     grow on focus and shove the header down the page. Transform costs no
+     layout in either state.
+
+     `position: fixed` keeps it off the flow entirely, so the hidden state
+     reserves nothing. `z-index: 50` clears the `z-40` header it skips past --
+     at or below that, a focused skip link is announced and invisible, which is
+     the worst of both. It does not need to clear the `z-[70]` Select or the
+     dialog overlays: those trap focus, so this link cannot be reached while
+     one is open.
+
+     `:focus`, not `:focus-visible`. Tab satisfies both and the global
+     `:focus-visible` rule in @layer base still paints the ring on top, but
+     Safari has historically not matched `:focus-visible` on a focused anchor,
+     and a skip link that stays hidden in one browser is worse than useless.
+
+     Logical `inset-inline-start`, like the rest of this file, so it lands on
+     the right edge under `dir="rtl"`. The safe-area inset is in the offset
+     because the header's own `pt-safe` does not apply to a fixed sibling. */
+  .skip-link {
+    position: fixed;
+    inset-inline-start: 1rem;
+    top: calc(0.5rem + env(safe-area-inset-top));
+    z-index: 50;
+    transform: translateY(-200%);
+    @apply rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-lg;
+  }
+
+  .skip-link:focus {
+    transform: translateY(0);
+  }
 }
 
 @layer utilities {

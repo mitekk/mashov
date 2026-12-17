@@ -575,7 +575,17 @@ test.describe('Auth — crawler and asset paths stay public', () => {
   // These run in the unauthenticated project: no session cookie and no e2e
   // bypass, which is the only configuration that catches the guard swallowing
   // them. seo.spec.ts cannot catch it — it runs with a cookie.
-  for (const path of ['/robots.txt', '/sitemap.xml', '/favicon.svg', '/manifest.json']) {
+  // `/opengraph-image` is here for the same reason the others are: every social
+  // crawler that unfurls a link fetches the card image anonymously. Gated, it
+  // answered 307 to the sign-in page and the one indexable page in the app had
+  // a card nobody could ever render.
+  for (const path of [
+    '/robots.txt',
+    '/sitemap.xml',
+    '/favicon.svg',
+    '/manifest.json',
+    '/opengraph-image',
+  ]) {
     test(`${path} is served without a session cookie`, async ({ request }) => {
       const response = await request.get(path, { maxRedirects: 0 });
 

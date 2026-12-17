@@ -51,4 +51,41 @@ describe('AppShell', () => {
     // Whatever the freshness state, exactly one element carries the inset.
     expect(container.querySelectorAll('.pt-safe')).toHaveLength(1);
   });
+
+  /**
+   * The skip link, and why it is the shell's first child rather than the
+   * header's.
+   *
+   * `AppHeader` renders a child switcher and a menu trigger before `<main>` in
+   * the document, so a keyboard or screen-reader user starts every page by
+   * tabbing through the same chrome to reach the content. The link has to come
+   * BEFORE all of it to be reachable on the first Tab -- a skip link placed
+   * after the thing it skips is decoration.
+   *
+   * `CenteredShell` deliberately gets none of this: it has no nav to skip past.
+   */
+  it('offers a skip link to the main region, ahead of the header chrome', () => {
+    render(<AppShell>content</AppShell>);
+
+    const skip = screen.getByTestId('skip-to-main');
+    const header = screen.getByTestId('app-header');
+
+    expect(skip.getAttribute('href')).toBe('#main');
+    expect(
+      skip.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('gives the main region the id the skip link lands on', () => {
+    // The pair is the feature. An `href="#main"` with no `id="main"` anywhere
+    // scrolls nowhere and moves focus nowhere, and nothing else in the app
+    // would notice.
+    const { container } = render(<AppShell>content</AppShell>);
+
+    const main = container.querySelector('main');
+
+    expect(main).not.toBeNull();
+    expect(main!.getAttribute('id')).toBe('main');
+    expect(container.querySelector('#main')).toBe(main);
+  });
 });
