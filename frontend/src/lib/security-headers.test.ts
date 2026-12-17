@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { securityHeaders } from './security-headers';
+import { noStoreHeaders, securityHeaders } from './security-headers';
 
 /**
  * The frontend's security-header baseline.
@@ -271,11 +271,51 @@ describe('next.config.ts', () => {
     expect(nextConfig.headers).toBeTypeOf('function');
     const rules = await nextConfig.headers!();
 
-    // One rule, matching everything. `/:path*` and not `/(.*)`: Next's own
-    // documented form, and it matches the bare `/` too.
-    expect(rules).toHaveLength(1);
-    expect(rules[0].source).toBe('/:path*');
-    expect(rules[0].headers).toEqual(securityHeaders.map((h) => ({ ...h })));
+    // `/:path*` and not `/(.*)`: Next's own documented form, and it matches the
+    // bare `/` too.
+    const baseline = rules.find((rule) => rule.source === '/:path*');
+    expect(baseline, 'no rule matching every path').toBeDefined();
+    expect(baseline!.headers).toEqual(securityHeaders.map((h) => ({ ...h })));
+  });
+
+  it('keeps no-store in its own narrow rule, away from the immutable assets', () => {
+    // THE WHOLE POINT OF TWO LISTS. The baseline rule is applied at `/:path*`,
+    // which includes `/_next/static/**` -- content-hashed chunks whose
+    // `public, max-age=31536000, immutable` lifetime is why the filenames carry
+    // a hash at all. A `Cache-Control: no-store` added to `securityHeaders`
+    // would land on every one of them and make the browser refetch the entire
+    // bundle on each navigation, with nothing failing to say so. This test is
+    // the tripwire for someone merging the two lists for tidiness.
+    const keys = securityHeaders.map((h) => h.key.toLowerCase());
+
+    expect(keys).not.toContain('cache-control');
+    expect(noStoreHeaders.map((h) => h.key)).toEqual(['Cache-Control']);
+  });
+
+  it('sends no-store, not the weaker tokens, on the routes that carry credentials', async () => {
+    // `no-cache` permits STORAGE and only forces revalidation, so the bytes
+    // still reach the disk; `private` bars shared caches and says nothing about
+    // the browser's own. On a shared device only `no-store` is the answer.
+    const { default: nextConfig } = await import('../../next.config');
+    const rules = await nextConfig.headers!();
+
+    const authRule = rules.find((rule) => rule.source === '/auth/:path*');
+    expect(authRule, 'no rule covering /auth/**').toBeDefined();
+    expect(authRule!.headers).toEqual([{ key: 'Cache-Control', value: 'no-store' }]);
+  });
+
+  it('scopes that rule to /auth, so it cannot reach a static asset', async () => {
+    // A regression here is silent in both directions: too wide and every asset
+    // stops being cached, too narrow and a reset-password URL with a token in
+    // it gets written to disk.
+    const { default: nextConfig } = await import('../../next.config');
+    const rules = await nextConfig.headers!();
+
+    const noStoreRules = rules.filter((rule) =>
+      rule.headers.some((h) => h.key.toLowerCase() === 'cache-control'),
+    );
+
+    expect(noStoreRules.map((rule) => rule.source)).toEqual(['/auth/:path*']);
   });
 
   it('stops advertising the framework in every response', async () => {
