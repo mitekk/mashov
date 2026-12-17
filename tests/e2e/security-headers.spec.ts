@@ -49,6 +49,33 @@ async function anyStaticAssetPath(request: APIRequestContext): Promise<string> {
   return match![1];
 }
 
+/**
+ * A raw request, owned by nothing.
+ *
+ * These two tests need a request that is NOT authenticated and NOT marked with
+ * the e2e auth bypass, and getting that from Playwright turned out to be
+ * harder than it looks: `playwright.request.newContext()` picks up state from
+ * the project's `use` block, and two rounds of overriding the parts I could
+ * name still arrived at the gate having been passed -- in CI the 401 came back
+ * carrying an upstream `etag` and `/home` answered 200.
+ *
+ * So this uses `fetch` directly. It has no cookie jar, no inherited headers and
+ * no relationship to `playwright.config.ts`, which is the entire requirement.
+ * `redirect: 'manual'` is what lets the 307 be observed rather than followed.
+ *
+ * Do not "modernise" this back onto an APIRequestContext. The point of these
+ * two tests is to reach a branch that every configured Playwright request is
+ * steered away from; a fixture that quietly carries the project's state
+ * produces a green test that proves nothing.
+ */
+async function rawGet(baseURL: string | undefined, path: string): Promise<Response> {
+  expect(baseURL, 'baseURL is required to build the absolute URL').toBeTruthy();
+  return fetch(new URL(path, baseURL).toString(), {
+    redirect: 'manual',
+    headers: { 'user-agent': 'mashov-gate-probe' },
+  });
+}
+
 test.describe('security headers', () => {
   test('sign-in carries the whole baseline', async ({ request }) => {
     const headers = await headersFor(request, '/auth/sign-in');
@@ -192,6 +219,41 @@ test.describe('security headers', () => {
     const headers = await headersFor(request, '/api/v1/auth/schools');
 
     expect(headers['cache-control']).toBe('no-store');
+  });
+
+  test('the gate\'s own 401 is not storable, on the one path no bypass covers', async ({
+    baseURL,
+  }) => {
+    // Found on PRODUCTION, after round 2 deployed -- not by any test here, and
+    // for a structural reason worth keeping: EVERY project in
+    // `playwright.config.ts` sets `userAgent: 'mashov-e2e-browser'` and
+    // `x-mashov-e2e-auth-bypass: 1`, and the authenticated projects carry a
+    // `storageState` on top of that. So every other request in this suite
+    // either takes the bypass branch at the top of `middleware.ts` or arrives
+    // with a session -- either way it never reaches the unauthenticated gate
+    // below. The suite is blind to that branch by construction.
+    //
+    // The gate answers before the proxy route runs, so the backend's
+    // `no-store` never exists to be copied. An `etag` here is the tell that
+    // the request was NOT answered by the gate, which is why it is asserted.
+    const response = await rawGet(baseURL, '/api/v1/sync/data-version');
+
+    expect(response.status, 'should be the gate, not the backend').toBe(401);
+    expect(
+      response.headers.get('etag'),
+      'an etag would mean this came from upstream, so the request was not anonymous',
+    ).toBeNull();
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  test('the gate\'s sign-in redirect is not storable either', async ({ baseURL }) => {
+    // Same gate, the page half. Its `next` parameter carries the path the
+    // parent asked for, which can name a child.
+    const response = await rawGet(baseURL, '/home');
+
+    expect(response.status, 'a 200 would mean the request carried a session').toBe(307);
+    expect(response.headers.get('location')).toContain('/auth/sign-in');
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   test('no response advertises the framework', async ({ request }) => {

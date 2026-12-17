@@ -111,7 +111,9 @@ mode is "a new endpoint leaks by omission."
 
 ### Positive
 
-- No endpoint, present or future, can be cacheable by omission.
+- No endpoint, present or future, can be cacheable by omission — with one
+  exception class, found in production on the day this shipped and closed the
+  same day. See the amendment below.
 - One place to read the policy, one place to change it.
 - `/health` is covered too, so a monitor never reads a stale status.
 
@@ -143,3 +145,48 @@ mode is "a new endpoint leaks by omission."
 - `tests/e2e/security-headers.spec.ts` asserts `no-store` on an `/api/v1/**`
   response through the proxy, since the proxy copying upstream headers is the
   only reason a backend-side fix reaches a browser at all.
+
+## Amendment, 2026-12-17: the gate answers before the backend does
+
+Measured on production within the hour of deploying this ADR's change:
+
+```
+curl -sSD - https://mashov-api.mitya.dev/api/v1/sync/data-version → 401, cache-control: no-store
+curl -sSD - https://mashov.mitya.dev/api/v1/sync/data-version     → 401, NO cache-control
+```
+
+The decision above is stated at the backend, and the proxy route copies upstream
+headers, so "every API response" holds for everything the *backend* answers.
+It does not hold for a response the **frontend generates itself**:
+`frontend/src/middleware.ts` returns its own 401 for an unauthenticated
+`/api/*` request, and its own 307 to sign-in for a page. Neither request ever
+reaches the backend, so there was no upstream header to copy. The absent `etag`
+was the tell.
+
+**Severity, stated honestly:** low. RFC 9111 §4.2.2 lists neither 401 nor 307
+among the heuristically cacheable statuses, so no conforming cache should have
+stored either response even without a directive, and the 401's body is a
+constant that names no child. What was actually wrong was the gap between what
+this ADR claimed and what the wire said — and a claim that is 95% true is worse
+than one that is explicit about its edge, because the next person measures the
+claim, not the code.
+
+**Why no test caught it.** Every project in `playwright.config.ts` sets
+`userAgent: 'mashov-e2e-browser'` and `x-mashov-e2e-auth-bypass: 1`, so every
+request in the e2e suite takes the bypass branch at the top of `middleware.ts`
+and never reaches the unauthenticated gate below it. The suite was blind to
+that branch by construction, not by oversight. The regression tests added with
+this amendment use a bare `fetch`, not a Playwright request context. That is
+not a style preference: `playwright.request.newContext()` picks up state from
+the project's `use` block, and two rounds of overriding the parts that could be
+named still arrived at the gate having been passed — in CI the 401 came back
+carrying an upstream `etag` and `/home` answered 200, while the same assertions
+passed locally and against production, where `ENABLE_E2E_AUTH_BYPASS` is unset.
+`fetch` has no cookie jar and no relationship to the config, which is the whole
+requirement. Moving these tests back onto a fixture produces a green test that
+proves nothing.
+
+`NextResponse.next()` is deliberately left alone: a header set there would
+apply to every authenticated page and asset that passes the gate, which is the
+`/_next/static/**` mistake this ADR already refused once for the global
+`next.config` rule.
