@@ -32,6 +32,7 @@ import { AuthModule } from '../../backend/src/auth/auth.module';
 import { HealthModule } from '../../backend/src/health/health.module';
 import { AppSessionGuard } from '../../backend/src/app-session/app-session.guard';
 import { HttpExceptionFilter } from '../../backend/src/common/filters/http-exception.filter';
+import { noStore } from '../../backend/src/common/middleware/cache-control.middleware';
 import { RedisService } from '../../backend/src/redis/redis.service';
 import { MashovRecoveryService } from '../../backend/src/common/mashov-login/mashov-recovery.service';
 import { MashovSessionService } from '../../backend/src/session/mashov-session.service';
@@ -134,6 +135,10 @@ describe('In-app Mashov password recovery', () => {
     }).compile();
 
     app = module.createNestApplication();
+    // Mirrors main.ts. These bootstraps hand-replicate it, so an omission here
+    // is drift: the app under test would differ from production in a header,
+    // which is how a later real difference gets hidden.
+    app.use(noStore);
     app.setGlobalPrefix('api/v1', { exclude: ['/health'] });
     app.useGlobalFilters(new HttpExceptionFilter());
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));

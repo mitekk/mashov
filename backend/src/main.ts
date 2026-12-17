@@ -16,11 +16,16 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
 
   app.use(helmet());
-  // Immediately after helmet, and before `setGlobalPrefix`, so it covers
-  // `/health` as well as `/api/v1/**`. helmet sets no `Cache-Control` of its
-  // own; without this an authenticated response carries an ETag and no
-  // freshness directive, which makes it storable on disk. See the middleware's
-  // own comment and ADR-0050.
+  // Pathless, so it is mounted at `/` and covers every route including
+  // `/health` -- `setGlobalPrefix` governs route registration and
+  // `MiddlewareConsumer` paths, not `app.use`, so its position relative to this
+  // call changes nothing. The ordering that DOES matter is that this runs
+  // before any handler, which is what lets a route with a real reason to be
+  // cacheable override it with its own `res.setHeader`.
+  //
+  // helmet sets no `Cache-Control` of its own; without this an authenticated
+  // response carries an ETag and no freshness directive, which makes it
+  // storable on disk. See the middleware's own comment and ADR-0050.
   app.use(noStore);
 
   const corsOrigin = process.env.CORS_ORIGIN;

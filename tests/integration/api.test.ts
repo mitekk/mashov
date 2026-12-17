@@ -22,6 +22,7 @@ import { FeedModule } from "../../backend/src/feed/feed.module";
 import { MashovHttpClient } from "../../backend/src/session/mashov-http.client";
 import { EncryptionService } from "../../backend/src/session/encryption.service";
 import { HttpExceptionFilter } from "../../backend/src/common/filters/http-exception.filter";
+import { noStore } from "../../backend/src/common/middleware/cache-control.middleware";
 
 const TEST_STUDENT_GUID = "test-student-guid-001";
 const OTHER_STUDENT_GUID = "test-student-guid-002";
@@ -115,6 +116,10 @@ describe("API Integration Tests (isNew refactor contract)", () => {
 
     encryption = moduleFixture.get(EncryptionService);
     app = moduleFixture.createNestApplication();
+    // Mirrors main.ts. These bootstraps hand-replicate it, so an omission here
+    // is drift: the app under test would differ from production in a header,
+    // which is how a later real difference gets hidden.
+    app.use(noStore);
     app.setGlobalPrefix("api/v1", { exclude: ["/health"] });
     app.useGlobalFilters(new HttpExceptionFilter());
     app.useGlobalPipes(
@@ -169,6 +174,35 @@ describe("API Integration Tests (isNew refactor contract)", () => {
     });
     return connection.id;
   }
+
+  describe("Cache-Control", () => {
+    /**
+     * The registration, not the function.
+     *
+     * `cache-control.middleware.spec.ts` proves `noStore` sets the right token
+     * when called. Nothing below this layer proves it is ever CALLED: `main.ts`
+     * is excluded from coverage and has no test, so deleting `app.use(noStore)`
+     * during an unrelated refactor would leave all 2728 backend unit tests and
+     * every integration suite green, and only the full e2e run would notice.
+     *
+     * This bootstrap hand-replicates `main.ts`, so it has to replicate this
+     * too -- otherwise the integration apps differ from production in a header,
+     * which is the kind of drift that later hides a real difference.
+     */
+    it("sends no-store on an API response, because main.ts registers the middleware", async () => {
+      const res = await request(app.getHttpServer()).get("/api/v1/children");
+
+      expect(res.headers["cache-control"]).toBe("no-store");
+    });
+
+    it("sends it on /health too, which sits outside the global prefix", async () => {
+      // `app.use(noStore)` is pathless, so the prefix is irrelevant to it --
+      // this is the assertion that says so rather than trusting the comment.
+      const res = await request(app.getHttpServer()).get("/health");
+
+      expect(res.headers["cache-control"]).toBe("no-store");
+    });
+  });
 
   describe("GET /health", () => {
     it("returns 200 with status ok and connected db", async () => {

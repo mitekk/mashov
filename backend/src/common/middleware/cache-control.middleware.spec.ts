@@ -12,7 +12,7 @@ import { noStore } from './cache-control.middleware';
  * private messages could sit in the browser's on-disk cache on a shared device.
  *
  * `helmet()` does not set `Cache-Control`; nothing else in the backend did
- * either, bar one explicit call on the sync SSE route. So the guarantee rests
+ * either, bar one explicit call on `GET /sync/data-version`. So the guarantee rests
  * entirely on this middleware being registered and setting the right token --
  * exactly the two things below.
  */

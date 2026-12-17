@@ -173,12 +173,21 @@ export const securityHeaders: readonly SecurityHeader[] = [
  * every asset too and make the browser re-download the entire bundle on every
  * navigation. These two lists must therefore stay two lists with two sources.
  *
- * WHY THESE ROUTES. All six of `/auth/**` handle a credential, a token or a
- * code: sign-in, complete-setup, forgot-password, reset-password, mfa and
- * syncing. A scan flagged `/auth/sign-in` specifically; the page's own HTML is a
- * blank form, so the finding as reported is thin, but the routes that carry a
- * reset token in the URL are not, and a blanket rule over the segment costs
- * nothing and cannot be defeated by someone adding a seventh route.
+ * WHY THESE ROUTES. The criterion is "handles a credential, a token or a code",
+ * and it is meant literally. All six of `/auth/**` qualify -- sign-in,
+ * complete-setup, forgot-password, reset-password, mfa and syncing -- and so
+ * does `/more/schools/new`, which collects a Mashov username and password for a
+ * second school (`AddSchoolPageClient.tsx:32-33`, `type="password"` at :209).
+ * It is listed separately because it does not share their path segment; a
+ * criterion stated here and then not applied would be worse than a narrower one
+ * honestly described.
+ *
+ * A scan flagged `/auth/sign-in` specifically. That page's own HTML is a blank
+ * form, so the finding as reported is thin -- and the same is true of
+ * add-school, which is a client component. The routes that carry a reset token
+ * in the URL are the ones that are not thin. A blanket rule over the `/auth`
+ * segment costs nothing and cannot be defeated by someone adding a seventh
+ * route under it.
  *
  * WHY THIS WORKS IN PRODUCTION, WHICH IS WIDELY CLAIMED OTHERWISE. The
  * often-repeated rule -- and Next's own older docs -- say a `Cache-Control` set

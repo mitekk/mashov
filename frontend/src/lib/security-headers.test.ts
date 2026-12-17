@@ -304,6 +304,34 @@ describe('next.config.ts', () => {
     expect(authRule!.headers).toEqual([{ key: 'Cache-Control', value: 'no-store' }]);
   });
 
+  it('covers every page that takes a credential, not just the /auth segment', () => {
+    // The criterion in `noStoreHeaders` is "handles a credential, a token or a
+    // code". `/more/schools/new` collects a Mashov username and password for a
+    // second school and does not share the `/auth` prefix, so it needs its own
+    // entry -- a criterion stated in a comment and then not applied is worse
+    // than a narrower one honestly described. This test is what keeps the two
+    // in step.
+    const credentialPages = [
+      '/auth/sign-in',
+      '/auth/complete-setup',
+      '/auth/forgot-password',
+      '/auth/reset-password',
+      '/auth/mfa',
+      '/auth/syncing',
+      '/more/schools/new',
+    ];
+
+    // `/auth/:path*` compiles to a regex that also matches bare `/auth`; these
+    // are checked by the prefix the rules actually declare.
+    const sources = ['/auth/:path*', '/more/schools/new'];
+    for (const page of credentialPages) {
+      const covered = sources.some((source) =>
+        source.endsWith('/:path*') ? page.startsWith(source.slice(0, -'/:path*'.length)) : page === source,
+      );
+      expect(covered, `${page} is not covered by a no-store rule`).toBe(true);
+    }
+  });
+
   it('scopes that rule to /auth, so it cannot reach a static asset', async () => {
     // A regression here is silent in both directions: too wide and every asset
     // stops being cached, too narrow and a reset-password URL with a token in
@@ -315,7 +343,12 @@ describe('next.config.ts', () => {
       rule.headers.some((h) => h.key.toLowerCase() === 'cache-control'),
     );
 
-    expect(noStoreRules.map((rule) => rule.source)).toEqual(['/auth/:path*']);
+    expect(noStoreRules.map((rule) => rule.source)).toEqual([
+      '/auth/:path*',
+      '/more/schools/new',
+    ]);
+    // The point of the assertion: neither of them is the catch-all.
+    expect(noStoreRules.map((rule) => rule.source)).not.toContain('/:path*');
   });
 
   it('stops advertising the framework in every response', async () => {

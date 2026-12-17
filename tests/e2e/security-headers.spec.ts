@@ -140,6 +140,32 @@ test.describe('security headers', () => {
     }
   });
 
+  test('covers the add-school page too, which is not under /auth', async ({ request }) => {
+    // The criterion in `noStoreHeaders` is "handles a credential", and
+    // `/more/schools/new` collects a Mashov username and password for a second
+    // school without sharing the `/auth` prefix -- so it needs its own rule, and
+    // a second rule is the thing most likely to be dropped as redundant.
+    const headers = await headersFor(request, '/more/schools/new');
+
+    expect(headers['cache-control']).toBe('no-store');
+  });
+
+  test('keeps the whole baseline on a path that TWO rules match', async ({ request }) => {
+    // The regression a second `headers()` rule risks. If Next applied only the
+    // narrowest matching rule rather than merging all of them, `/auth/sign-in`
+    // would answer `no-store` and NO CSP -- closing this round's finding by
+    // reopening the previous round's, on the one page an anonymous scanner can
+    // reach. The test above already proves `no-store` arrives; this proves it
+    // did not arrive INSTEAD of the baseline.
+    const headers = await headersFor(request, '/auth/sign-in');
+
+    expect(headers['cache-control']).toBe('no-store');
+    expect(headers['content-security-policy']).toBeTruthy();
+    for (const [key, value] of Object.entries(REQUIRED_HEADERS)) {
+      expect(headers[key], `${key} must survive the second matching rule`).toBe(value);
+    }
+  });
+
   test('static assets keep the immutable lifetime the no-store rule must not reach', async ({
     request,
   }) => {

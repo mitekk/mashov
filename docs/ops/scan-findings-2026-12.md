@@ -217,7 +217,7 @@ curl -sSD - -o /dev/null https://mashov-api.mitya.dev/api/v1/auth/schools
 ```
 
 `helmet()` sets no `Cache-Control`, and `grep` found exactly one
-`setHeader('Cache-Control')` in the whole backend — on the sync SSE route. A
+`setHeader('Cache-Control')` in the whole backend — on `GET /sync/data-version`. A
 response carrying a validator and no freshness directive is *storable*, and
 `frontend/src/app/api/v1/[...path]/route.ts:121` rebuilds its response from
 `new Headers(upstream.headers)`, stripping only hop-by-hop plus
@@ -226,6 +226,25 @@ the browser. **A child's grades, homework, behaviour records and private
 messages could sit in the browser's on-disk cache of a shared device.** That is
 the real finding, on the endpoints that actually carry data, and no external
 scanner will ever report it.
+
+### What is deliberately NOT no-store
+
+The scanner named a header on an HTML document, and that header still ships on
+every route outside `/auth/**` and `/more/schools/new`: the authenticated page
+shells (`/home`, `/children/[studentGuid]`, `/inbox/[conversationId]`) are thin
+server wrappers around client components, so they are prerendered and carry
+`s-maxage=31536000` like sign-in did. That is intentional, not an oversight:
+
+- those documents contain **no personal data** — every byte a parent reads
+  arrives from `/api/v1/**`, which is now `no-store` end to end;
+- they all set `robots: { index: false }`;
+- `cf-cache-status` is `DYNAMIC`, so nothing is being served from a shared cache
+  today anyway.
+
+So "fixed at the real cause" means the data is no longer storable. The *shells*
+still are, and recovering one from a cache yields the same empty skeleton a
+signed-out visitor gets. If that judgement ever stops holding — a shell that
+server-renders a child's name, say — it needs revisiting.
 
 Fixed at the backend (`common/middleware/cache-control.middleware.ts`), not at
 the proxy: `mashov-api.mitya.dev` is publicly reachable on its own hostname, so

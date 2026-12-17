@@ -22,7 +22,9 @@ curl -sSD - -o /dev/null https://mashov-api.mitya.dev/api/v1/auth/schools
 ```
 
 `helmet()` sets no `Cache-Control`. A `grep` across the backend found exactly
-one `setHeader('Cache-Control')` — on the sync SSE route. And a response that
+one `setHeader('Cache-Control')` — on `GET /sync/data-version`, a plain JSON
+endpoint (there is no SSE route in this backend; `grep` for `@Sse` and
+`text/event-stream` finds nothing). And a response that
 carries a validator (`ETag`) with no freshness directive is **storable**: a
 browser may write it to disk and reuse it after revalidation.
 
@@ -46,7 +48,8 @@ endpoints requires a session.
 - A per-endpoint fix can be forgotten; the failure mode of forgetting is silent.
 - Whatever is chosen must cover `mashov-api.mitya.dev` directly, not only
   through the frontend proxy — the API has its own public hostname.
-- Nothing may break the sync SSE route, which already depends on `no-store`.
+- Nothing may break `GET /sync/data-version`, which already depends on
+  `no-store`.
 
 ## Considered Options
 

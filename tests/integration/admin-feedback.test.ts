@@ -50,6 +50,7 @@ import {
   ADMIN_ACCESS_JWKS,
 } from '../../backend/src/admin-auth/cloudflare-access.guard';
 import { HttpExceptionFilter } from '../../backend/src/common/filters/http-exception.filter';
+import { noStore } from '../../backend/src/common/middleware/cache-control.middleware';
 
 const TEAM = 'https://mashov-test.cloudflareaccess.com';
 const AUD = 'f'.repeat(64);
@@ -153,6 +154,10 @@ describe('/api/v1/admin/feedback', () => {
       .compile();
 
     app = module.createNestApplication();
+    // Mirrors main.ts. These bootstraps hand-replicate it, so an omission here
+    // is drift: the app under test would differ from production in a header,
+    // which is how a later real difference gets hidden.
+    app.use(noStore);
     app.setGlobalPrefix('api/v1', { exclude: ['/health'] });
     app.useGlobalFilters(new HttpExceptionFilter());
     app.useGlobalPipes(
