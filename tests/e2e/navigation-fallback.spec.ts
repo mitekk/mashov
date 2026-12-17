@@ -687,3 +687,42 @@ test.describe('Navigation and fallback hardening', () => {
   });
 
 });
+
+/**
+ * The 404 behind the gate.
+ *
+ * In this spec and not in `auth.spec.ts`, because of the very thing that made
+ * the scan's "no real 404" finding a false positive: `middleware.ts` answers an
+ * anonymous request to an unmatched path with a 307 to sign-in, so an
+ * unauthenticated test can never reach a 404 to assert on. This spec runs in the
+ * `chromium` project, which pre-sets the session cookie, so the request gets as
+ * far as the router.
+ */
+test.describe('Navigation — unmatched paths', () => {
+  test('answers a real 404 with a Hebrew page and a way home', async ({ page }) => {
+    await mockBaseRoutes(page);
+
+    const response = await page.goto('/children/does-not-exist-at-all/nope');
+
+    // The status is half the point: a soft 404 rendered with a 200 is what tells
+    // a crawler the page is real and worth indexing.
+    expect(response?.status()).toBe(404);
+    await expect(page.getByTestId('not-found-title')).toBeVisible();
+
+    await page.getByTestId('not-found-home-link').click();
+    await expect(page).toHaveURL('/home');
+  });
+
+  test('renders that 404 inside the shell, landmark and skip link included', async ({ page }) => {
+    // not-found.tsx builds on CenteredShell precisely so it inherits these. A
+    // page that forgets the landmark is the finding the shell was changed to
+    // close, reintroduced on the one route nobody looks at.
+    await mockBaseRoutes(page);
+    await page.goto('/children/does-not-exist-at-all/nope');
+
+    await expect(page.locator('main#main')).toBeVisible();
+
+    await page.locator('body').press('Tab');
+    await expect(page.getByTestId('skip-to-main')).toBeFocused();
+  });
+});
