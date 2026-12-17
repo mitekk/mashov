@@ -907,3 +907,52 @@ test.describe('Auth — session persistence after reload', () => {
     expect(meCallCount).toBeGreaterThanOrEqual(1);
   });
 });
+
+/**
+ * The landmark and the skip link on a page that bypasses `AppShell`.
+ *
+ * `header.spec.ts` covers the same journey on `/home`, where `AppShell` renders
+ * the `<main>`. Sign-in goes through `CenteredShell` instead, which until now
+ * rendered the panel as a bare `<div>` -- so the four routes that use it had no
+ * `main` landmark at all, not merely no link to one.
+ *
+ * In `chromium-auth` deliberately: sign-in is the one gated-app page an
+ * anonymous visitor is supposed to reach, and that is who a scanner is.
+ */
+test.describe('Auth — sign-in is reachable by keyboard', () => {
+  test('exposes a main landmark, which CenteredShell did not render before', async ({
+    page,
+  }) => {
+    await page.goto('/auth/sign-in');
+
+    const main = page.locator('main#main');
+    await expect(main).toBeVisible();
+    // The panel IS the landmark, so the form has to be inside it -- a `<main>`
+    // that does not contain the page's content closes the finding on paper
+    // only.
+    await expect(main.getByTestId('sign-in-school-selector')).toBeVisible();
+  });
+
+  test('offers the skip link on the first Tab and moves focus to the content', async ({
+    page,
+  }) => {
+    // Only a real engine can answer this: jsdom has no sequential focus
+    // navigation, so CenteredShell.test.tsx can prove the link is the first
+    // child but not that Tab reaches it first, nor that Enter moves focus
+    // rather than only scrolling.
+    await page.goto('/auth/sign-in');
+    await expect(page.getByTestId('sign-in-school-selector')).toBeVisible();
+
+    await page.locator('body').press('Tab');
+
+    const skip = page.getByTestId('skip-to-main');
+    await expect(skip).toBeFocused();
+    await expect(skip).toBeVisible();
+
+    await skip.press('Enter');
+
+    // `tabIndex={-1}` on the panel is what makes this true; without it the
+    // browser scrolls and leaves focus on the link.
+    await expect(page.locator('#main')).toBeFocused();
+  });
+});

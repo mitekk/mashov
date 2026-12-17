@@ -57,6 +57,59 @@ describe('CenteredShell', () => {
     expect(panel?.className).toContain('md:max-w-md');
   });
 
+  it('renders the panel as the page’s main landmark', () => {
+    // THE REAL FINDING behind the "missing skip link" the scan reported. Round
+    // one gave `AppShell` a skip link pointing at its `<main id="main">`, but
+    // these four routes bypass AppShell entirely -- sign-in, syncing, Telegram
+    // setup and add-school -- and this shell rendered the panel as a bare
+    // `<div>`. They had no `main` landmark AT ALL, which is the thing a screen
+    // reader's "jump to main content" command looks for, not just no link to
+    // one. A skip link whose href target does not exist is worse than none.
+    render(
+      <CenteredShell>
+        <p>שלום</p>
+      </CenteredShell>,
+    );
+
+    const main = screen.getByRole('main');
+    expect(main.id).toBe('main');
+    // Focusable only by script, so the skip link can move focus there without
+    // putting the whole panel in the tab order.
+    expect(main.getAttribute('tabindex')).toBe('-1');
+    expect(main.textContent).toContain('שלום');
+  });
+
+  it('keeps the panel hook the existing tests and styles select on', () => {
+    // `data-shell-panel` survives the element change: it is how the width and
+    // padding assertions above find the panel, and swapping div -> main must
+    // not quietly break them.
+    const { container } = render(<CenteredShell>x</CenteredShell>);
+
+    expect(container.querySelector('main[data-shell-panel]')).not.toBeNull();
+  });
+
+  it('offers a skip link to that landmark, the same one AppShell uses', () => {
+    // Same label, same testid, same `.skip-link` rule as AppShell, so the two
+    // shells behave identically for someone who tabs into either. On a page with
+    // no navigation this link skips nothing -- WCAG 2.4.1 only requires one
+    // where repeated blocks exist -- but it costs nothing, it is what a scanner
+    // looks for, and it means the pattern does not differ between shells.
+    render(<CenteredShell>x</CenteredShell>);
+
+    const skip = screen.getByTestId('skip-to-main');
+    expect(skip.getAttribute('href')).toBe('#main');
+    expect(skip.textContent).toBe('דילוג לתוכן הראשי');
+  });
+
+  it('puts the skip link first, where the first Tab reaches it', () => {
+    // A skip link that is not the first focusable element is not a skip link.
+    const { container } = render(<CenteredShell>x</CenteredShell>);
+
+    expect(container.firstElementChild?.firstElementChild).toBe(
+      screen.getByTestId('skip-to-main'),
+    );
+  });
+
   it('lets a route widen the panel itself', () => {
     const { container } = render(<CenteredShell panelClassName="lg:max-w-4xl">x</CenteredShell>);
 
