@@ -48,6 +48,33 @@ function isPublicPath(pathname: string): boolean {
   );
 }
 
+/**
+ * `no-store` on a response this middleware generates ITSELF.
+ *
+ * ADR-0050 makes every API response `no-store` at the backend, and the proxy
+ * route copies upstream headers, so anything the backend answers is covered.
+ * These two responses are the gap: the gate answers before the proxy runs, so
+ * there is no upstream response to copy a header from. Measured on production
+ * after the round-2 deploy -- `/api/v1/sync/data-version` carried `no-store` on
+ * `mashov-api.mitya.dev` and nothing through `mashov.mitya.dev`.
+ *
+ * Neither status is heuristically cacheable (RFC 9111 section 4.2.2 lists
+ * neither 401 nor 307), so no cache should have stored either one regardless --
+ * this closes the gap between what the ADR claims and what the headers say, and
+ * removes the need to re-derive that reasoning the next time someone measures.
+ * The redirect matters slightly more than the 401: its `next` parameter carries
+ * the path the parent asked for, which can name a child.
+ *
+ * Only these two. `NextResponse.next()` is deliberately untouched -- setting a
+ * header there would apply it to every authenticated page and asset that passes
+ * the gate, which is the `/_next/static/**` mistake ADR-0050 already refused
+ * once for the global `next.config` rule.
+ */
+function noStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -69,21 +96,23 @@ export function middleware(request: NextRequest) {
     // API calls must fail with a status the client can act on. Redirecting them
     // would hand the fetch an HTML sign-in page with a 200.
     if (pathname.startsWith('/api/')) {
-      return NextResponse.json(
-        {
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Not authenticated',
-            details: [],
+      return noStore(
+        NextResponse.json(
+          {
+            error: {
+              code: 'UNAUTHORIZED',
+              message: 'Not authenticated',
+              details: [],
+            },
           },
-        },
-        { status: 401 },
+          { status: 401 },
+        ),
       );
     }
 
     const signInUrl = new URL('/auth/sign-in', request.url);
     signInUrl.searchParams.set('next', pathname);
-    return NextResponse.redirect(signInUrl);
+    return noStore(NextResponse.redirect(signInUrl));
   }
 
   return NextResponse.next();

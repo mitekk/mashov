@@ -194,6 +194,57 @@ test.describe('security headers', () => {
     expect(headers['cache-control']).toBe('no-store');
   });
 
+  test('the gate\'s own 401 is not storable, on the one path no bypass covers', async ({
+    playwright,
+    baseURL,
+  }) => {
+    // Found on PRODUCTION, after round 2 deployed -- not by any test here, and
+    // for a structural reason worth keeping: EVERY project in
+    // `playwright.config.ts` sets `userAgent: 'mashov-e2e-browser'` and
+    // `x-mashov-e2e-auth-bypass: 1`, so every other request in this suite takes
+    // the bypass branch at the top of `middleware.ts` and never reaches the
+    // unauthenticated gate below it. The whole suite is blind to that branch by
+    // construction.
+    //
+    // So this test builds its own context with neither marker. That is the
+    // point of it: the `request` fixture CANNOT reach this code path, and a
+    // future reader who "simplifies" this back to the fixture will get a green
+    // test that proves nothing.
+    //
+    // The gate answers before the proxy route runs, so the backend's `no-store`
+    // never exists to be copied -- the absent `etag` was the tell when this was
+    // measured.
+    const anonymous = await playwright.request.newContext({ baseURL });
+
+    try {
+      const response = await anonymous.get('/api/v1/sync/data-version');
+
+      expect(response.status(), 'should be the gate, not the backend').toBe(401);
+      expect(response.headers()['etag'], 'an etag would mean this came from upstream').toBeUndefined();
+      expect(response.headers()['cache-control']).toBe('no-store');
+    } finally {
+      await anonymous.dispose();
+    }
+  });
+
+  test('the gate\'s sign-in redirect is not storable either', async ({
+    playwright,
+    baseURL,
+  }) => {
+    // Same gate, the page half. Its `next` parameter carries the path the
+    // parent asked for, which can name a child.
+    const anonymous = await playwright.request.newContext({ baseURL });
+
+    try {
+      const response = await anonymous.get('/home', { maxRedirects: 0 });
+
+      expect(response.status()).toBe(307);
+      expect(response.headers()['cache-control']).toBe('no-store');
+    } finally {
+      await anonymous.dispose();
+    }
+  });
+
   test('no response advertises the framework', async ({ request }) => {
     const assetPath = await anyStaticAssetPath(request);
 
