@@ -1,4 +1,9 @@
-import { test, expect, type APIRequestContext } from '@playwright/test';
+import {
+  test,
+  expect,
+  type APIRequestContext,
+  type PlaywrightWorkerArgs,
+} from '@playwright/test';
 
 /**
  * The security-header baseline, on the wire.
@@ -47,6 +52,33 @@ async function anyStaticAssetPath(request: APIRequestContext): Promise<string> {
   const match = /"(\/_next\/static\/[^"]+\.js)"/.exec(html);
   expect(match, 'no /_next/static/*.js URL found in the sign-in HTML').not.toBeNull();
   return match![1];
+}
+
+/**
+ * A request context that the e2e auth bypass cannot see.
+ *
+ * `playwright.request.newContext()` INHERITS the project's `use` options, so a
+ * context created with `{ baseURL }` alone still carries
+ * `userAgent: 'mashov-e2e-browser'` and `x-mashov-e2e-auth-bypass: 1` from
+ * `playwright.config.ts` -- and `middleware.ts` honours either one. Both
+ * markers have to be overridden explicitly, which is what this does.
+ *
+ * This was learned the expensive way: the first version of these tests passed
+ * locally and against production, and failed in CI. The difference is not the
+ * test, it is `ENABLE_E2E_AUTH_BYPASS` -- unset in both places where it passed,
+ * `1` in the Docker stack CI runs against. The bypass needs the env var AND a
+ * marker, so neutralising the markers is what makes the test mean the same
+ * thing everywhere.
+ */
+async function anonymousContext(
+  playwright: PlaywrightWorkerArgs['playwright'],
+  baseURL: string | undefined,
+): Promise<APIRequestContext> {
+  return playwright.request.newContext({
+    baseURL,
+    userAgent: 'mashov-gate-probe',
+    extraHTTPHeaders: { 'x-mashov-e2e-auth-bypass': 'deliberately-not-1' },
+  });
 }
 
 test.describe('security headers', () => {
@@ -206,15 +238,16 @@ test.describe('security headers', () => {
     // unauthenticated gate below it. The whole suite is blind to that branch by
     // construction.
     //
-    // So this test builds its own context with neither marker. That is the
-    // point of it: the `request` fixture CANNOT reach this code path, and a
-    // future reader who "simplifies" this back to the fixture will get a green
-    // test that proves nothing.
+    // So this test builds its own context with both markers overridden --
+    // see `anonymousContext`, which explains why `{ baseURL }` alone is NOT
+    // enough. That is the point of the test: the `request` fixture cannot reach
+    // this code path, and a future reader who "simplifies" this back to the
+    // fixture will get a green test that proves nothing.
     //
     // The gate answers before the proxy route runs, so the backend's `no-store`
     // never exists to be copied -- the absent `etag` was the tell when this was
     // measured.
-    const anonymous = await playwright.request.newContext({ baseURL });
+    const anonymous = await anonymousContext(playwright, baseURL);
 
     try {
       const response = await anonymous.get('/api/v1/sync/data-version');
@@ -233,7 +266,7 @@ test.describe('security headers', () => {
   }) => {
     // Same gate, the page half. Its `next` parameter carries the path the
     // parent asked for, which can name a child.
-    const anonymous = await playwright.request.newContext({ baseURL });
+    const anonymous = await anonymousContext(playwright, baseURL);
 
     try {
       const response = await anonymous.get('/home', { maxRedirects: 0 });

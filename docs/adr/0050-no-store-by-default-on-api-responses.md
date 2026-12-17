@@ -176,9 +176,15 @@ claim, not the code.
 request in the e2e suite takes the bypass branch at the top of `middleware.ts`
 and never reaches the unauthenticated gate below it. The suite was blind to
 that branch by construction, not by oversight. The regression tests added with
-this amendment build their own Playwright request context with neither marker —
-that is load-bearing, and collapsing them back onto the `request` fixture would
-produce a green test that proves nothing.
+this amendment build their own Playwright request context with both markers
+overridden — and the override is the subtle part. `playwright.request
+.newContext()` INHERITS the project's `use` options, so a context created with
+`{ baseURL }` alone still carries both. The first version of these tests passed
+locally and against production and failed in CI, because the bypass needs
+`ENABLE_E2E_AUTH_BYPASS` as well as a marker, and that variable is unset in
+both places where they passed and `1` in the stack CI runs against. Collapsing
+them back onto the `request` fixture — or trimming the overrides — produces a
+green test that proves nothing.
 
 `NextResponse.next()` is deliberately left alone: a header set there would
 apply to every authenticated page and asset that passes the gate, which is the
