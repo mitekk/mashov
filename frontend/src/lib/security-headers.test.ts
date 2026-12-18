@@ -159,10 +159,10 @@ describe('securityHeaders', () => {
     // exactly and only what re-enables those. A nonce does not whitelist event
     // handlers, so a nonce'd policy refuses them. Three of the five
     // `dangerouslySetInnerHTML` sites in this app parse school-authored HTML
-    // from Mashov (richText.ts -> RichTextContent, MessageBubble's mail bodies,
-    // and blob-actions.ts's unsandboxed same-origin `srcdoc` print frame), so
-    // this directive is the control between a sanitizer bypass and a parent's
-    // session cookie.
+    // from Mashov -- RichTextContent (fed by richText.ts) and MessageBubble's
+    // mail bodies -- and blob-actions.ts's unsandboxed same-origin `srcdoc`
+    // print frame inherits the same policy. So this directive is the control
+    // between a sanitizer bypass and a parent's session cookie.
     expect(csp['script-src']).not.toContain("'unsafe-inline'");
   });
 

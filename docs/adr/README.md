@@ -56,5 +56,6 @@ For authoring conventions, see `.claude/skills/adr/` or the `/adr` skill.
 | [ADR-0046](0046-no-shared-mashov-account.md) | The App Holds No Mashov Account of Its Own | Accepted | User, Backend agent | 2026-11-25 |
 | [ADR-0047](0047-structured-telegram-messages.md) | Telegram Messages Get HTML, Deep Links, and One Model Line per Item | Accepted | User, Backend agent | 2026-11-26 |
 | [ADR-0048](0048-staleness-is-revalidated-against-a-server-data-version.md) | Staleness Is Revalidated Against a Server Data Version | Accepted | User, Frontend agent, Backend agent | 2026-11-29 |
-| [ADR-0049](0049-frontend-security-headers.md) | The Frontend's CSP Ships Pragmatic Now — `'unsafe-inline'` on `script-src`, Everything Else Tight | Accepted | User, Frontend agent | 2026-12-16 |
+| [ADR-0049](0049-frontend-security-headers.md) | The Frontend's CSP Ships Pragmatic Now — `'unsafe-inline'` on `script-src`, Everything Else Tight | Superseded in part by ADR-0051 | User, Frontend agent | 2026-12-16 |
 | [ADR-0050](0050-no-store-by-default-on-api-responses.md) | Every API Response Is `no-store` Unless a Handler Says Otherwise | Accepted | User, Backend agent, Frontend agent | 2026-12-17 |
+| [ADR-0051](0051-csp-nonce-over-unsafe-inline.md) | `script-src` Gets a Per-Request Nonce — ADR-0049's Premise Was False | Accepted | User, Frontend agent | 2026-12-18 |

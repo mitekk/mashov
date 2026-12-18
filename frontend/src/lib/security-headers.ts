@@ -28,12 +28,15 @@
  * `script-src` carries a PER-REQUEST NONCE, and no `'unsafe-inline'`.
  *
  * ADR-0049 shipped `'unsafe-inline'` on the premise that "nothing in the app
- * renders user-authored HTML". `git grep dangerouslySetInnerHTML` finds five
- * sites, and three of them parse school-authored HTML arriving from Mashov
- * through DOMPurify: `lib/richText.ts:82` -> `ui/RichTextContent.tsx`,
- * `conversation/MessageBubble.tsx` (mail bodies), and `lib/blob-actions.ts`,
- * which builds a same-origin, deliberately unsandboxed `srcdoc` print frame.
- * All three predate the CSP. The premise was false when it was written.
+ * renders user-authored HTML" and that `dangerouslySetInnerHTML` "appears
+ * twice, both with content this repo generates". `git grep` at `dc583d1` finds
+ * FIVE, and three of them parse school-authored HTML arriving from Mashov
+ * through DOMPurify: `ui/RichTextContent.tsx:38` and `:81` (fed by
+ * `lib/richText.ts:82`), and `conversation/MessageBubble.tsx:81` (mail bodies,
+ * sanitized at :24). A fourth path is not in that grep but inherits this same
+ * policy: `lib/blob-actions.ts:122` builds a same-origin, deliberately
+ * unsandboxed `srcdoc` print frame. All four predate the CSP. The premise was
+ * false when it was written.
  *
  * WHY THAT CHANGES THE ANSWER. HTML assigned through `innerHTML` never executes
  * a `<script>` -- the HTML spec forbids it -- so the realistic payload out of a
