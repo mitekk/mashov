@@ -96,7 +96,24 @@ describe('securityHeaders', () => {
     // reaching anywhere useful.
     expect(csp['base-uri']).toEqual(["'self'"]);
     expect(csp['form-action']).toEqual(["'self'"]);
-    expect(csp['default-src']).toEqual(["'self'"]);
+  });
+
+  it('falls back to nothing, so a directive nobody enumerated fetches nothing', () => {
+    // `default-src 'self'` is a fallback that quietly permits whatever fetch
+    // directive the policy forgets to name. Every directive this app uses is
+    // enumerated above, so the fallback has no legitimate work left to do --
+    // which makes `'none'` free, and makes the next unenumerated sink (a
+    // `<video>`, a prefetch, a future `fenced-frame-src`) fail loudly instead
+    // of inheriting `'self'`.
+    expect(csp['default-src']).toEqual(["'none'"]);
+  });
+
+  it('states media-src rather than implying it, because this app has no media', () => {
+    // `media-src` was the only fetch directive falling back to `default-src`.
+    // grep finds no `<video>`, `<audio>` or `new Audio` anywhere in
+    // frontend/src, so the effective policy was already "no media" -- said by
+    // omission. Said out loud it survives someone widening `default-src` back.
+    expect(csp['media-src']).toEqual(["'none'"]);
   });
 
   it('allowlists analytics on exactly the directives it needs, and no others', () => {

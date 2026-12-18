@@ -56,7 +56,13 @@
 const isDevServer = process.env.NODE_ENV === 'development';
 
 const CSP_DIRECTIVES: Record<string, readonly string[]> = {
-  'default-src': ["'self'"],
+  // `'none'`, not `'self'`. `default-src` is a FALLBACK: it answers for every
+  // fetch directive the policy does not name, which makes `'self'` a standing
+  // permission for whatever sink nobody thought of. Every directive this app
+  // uses is enumerated below, so the fallback has no legitimate work left --
+  // `'none'` costs nothing today and turns the next unenumerated sink into a
+  // loud console violation instead of a silent inheritance.
+  'default-src': ["'none'"],
   'base-uri': ["'self'"],
   'object-src': ["'none'"],
   'frame-ancestors': ["'none'"],
@@ -108,6 +114,12 @@ const CSP_DIRECTIVES: Record<string, readonly string[]> = {
   'frame-src': ["'self'", 'blob:'],
   'worker-src': ["'self'", 'blob:'],
   'manifest-src': ["'self'"],
+  // The one directive that used to fall back to `default-src`, now that the
+  // fallback is `'none'`. Stated rather than implied: `grep` finds no
+  // `<video>`, `<audio>` or `new Audio` in `frontend/src`, so the effective
+  // policy is unchanged -- but a future `default-src 'self'` would silently
+  // re-open media, and this line is what stops that from being invisible.
+  'media-src': ["'none'"],
   // NO `upgrade-insecure-requests`, and this is not an oversight -- it was
   // measured. The directive rewrites every subresource and fetch to https://,
   // and browsers exempt only `localhost` from that. Production is served over
