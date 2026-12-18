@@ -7,7 +7,8 @@
     "staleness.spec.ts",
     "seo.spec.ts",
     "fonts.spec.ts",
-    "security-headers.spec.ts"
+    "security-headers.spec.ts",
+    "csp-nonce.spec.ts"
   ],
   "frontend/src/app/children/**": [
     "children.spec.ts",
@@ -27,7 +28,8 @@
     "attachments.spec.ts",
     "school-filter.spec.ts",
     "responsive.spec.ts",
-    "seo.spec.ts"
+    "seo.spec.ts",
+    "csp-nonce.spec.ts"
   ],
   "frontend/src/app/more/schools/**": ["school-links.spec.ts", "seo.spec.ts", "security-headers.spec.ts"],
   "frontend/src/app/more/telegram/**": ["telegram-link.spec.ts", "seo.spec.ts"],

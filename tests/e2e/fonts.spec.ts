@@ -27,39 +27,67 @@ function subsetSizes(): Record<'hebrew' | 'latin' | 'latinExt', number> {
  *     of the production bundle while still working in dev.
  *  2. The preload set regressing. #32 corrected it from `latin` alone -- which
  *     renders almost nothing in a `lang="he" dir="rtl"` app -- to hebrew+latin.
+ *     THIS GUARD IS CURRENTLY DISARMED, and not by choice: as of ADR-0051 the
+ *     root layout reads `headers()` for the CSP nonce, every page route renders
+ *     dynamically, and Next emits no `<link rel="preload" as="font">` at all.
+ *     Measured both ways in two real `next build` runs on the same tree -- a
+ *     hardcoded nonce prerenders 17 routes and emits 2 font preloads, the
+ *     `headers()` nonce prerenders 2 and emits 0. The fonts still LOAD, from
+ *     the `@font-face` rules in the preloaded stylesheet; what is gone is the
+ *     head start, so Hebrew text paints one round trip later in the
+ *     metric-matched `Assistant Fallback`. See the third test below, which is
+ *     the tripwire for that changing in either direction.
  *  3. The `Assistant Fallback` shim winning. That face is `src: local("Arial")`
  *     with no unicode-range, so it matches every glyph; if it ever outranks a
  *     real face, text renders in size-adjusted Arial with no error anywhere.
  */
 test.describe('Assistant font delivery', () => {
-  test('preloads exactly the hebrew and latin subsets, fetchable anonymously', async ({
+  test('serves every subset anonymously from /_next/static/media, never gstatic', async ({
     baseURL,
   }) => {
+    // THE ADR-0043 GUARANTEE, which outlived the preload links. Sourced from
+    // the stylesheet rather than from `<link rel="preload">` because the nonce
+    // change removed those (see failure mode 2 above); the `@font-face` rules
+    // are where the URLs live either way, and they are what the browser
+    // actually fetches.
+    //
     // A deliberately clean context. The `chromium` project's `use` block sets a
     // storageState, a custom userAgent and the `x-mashov-e2e-auth-bypass`
     // header, and the built-in `request` fixture inherits all three -- which
     // would mean this test never exercises the anonymous access that is the
-    // whole reason the fonts live under /_next instead of /public (ADR-0043).
+    // whole reason the fonts live under /_next instead of /public.
     const anon = await playwrightRequest.newContext({ baseURL });
     try {
       const response = await anon.get(SIGN_IN);
       expect(response.ok()).toBeTruthy();
       const html = await response.text();
 
-      const preloads = html.match(/<link[^>]*as="font"[^>]*>/g) ?? [];
-      expect(preloads, 'hebrew + latin, never latin-ext').toHaveLength(2);
+      // Every stylesheet the page pulls in, then every font URL inside them.
+      const sheets = [...html.matchAll(/<link[^>]*rel="stylesheet"[^>]*href="([^"]+)"/g)].map(
+        (m) => m[1],
+      );
+      expect(sheets.length, 'no stylesheet links in the sign-in HTML').toBeGreaterThan(0);
 
-      for (const link of preloads) {
-        expect(link).toContain('rel="preload"');
-        expect(link).toContain('/_next/static/media/');
-        expect(link).toContain('crossorigin');
-        // Never fonts.gstatic.com -- the point of ADR-0043 is that we serve these.
-        expect(link).not.toContain('gstatic');
+      const fontUrls = new Set<string>();
+      for (const sheet of sheets) {
+        const css = await (await anon.get(sheet)).text();
+        for (const match of css.matchAll(/url\(([^)]*\.p?\.?woff2)\)/g)) {
+          fontUrls.add(match[1].replace(/^["']|["']$/g, ''));
+        }
       }
 
-      // Identify which subset each preloaded file actually is, by byte size
+      // All three subsets, each served from under /_next/static/media and never
+      // from Google. `localFont()` emits one file per call, so three is also
+      // the check that no call was tree-shaken out of the CSS.
+      expect([...fontUrls], 'hebrew + latin + latin-ext').toHaveLength(3);
+      for (const url of fontUrls) {
+        expect(url).toContain('/_next/static/media/');
+        expect(url).not.toContain('gstatic');
+      }
+
+      // Identify which subset each served file actually is, by byte size
       // against the committed sources. A plain "<= 23 KB" bound would not
-      // notice latin-ext (11 KB) being preloaded in place of latin.
+      // notice latin-ext (11 KB) standing in for latin.
       const sizes = subsetSizes();
       expect(
         new Set([sizes.hebrew, sizes.latin, sizes.latinExt]).size,
@@ -67,20 +95,44 @@ test.describe('Assistant font delivery', () => {
       ).toBe(3);
 
       const served: number[] = [];
-      for (const link of preloads) {
-        const href = /href="([^"]+)"/.exec(link)?.[1];
-        expect(href).toBeTruthy();
-        const font = await anon.get(href as string);
+      for (const url of fontUrls) {
+        const font = await anon.get(url);
         // Must 200 for a signed-out visitor: middleware auth-gates /public,
         // which is why these are emitted under /_next/static/media instead.
-        expect(font.status(), `${href} must 200 for a signed-out visitor`).toBe(200);
+        expect(font.status(), `${url} must 200 for a signed-out visitor`).toBe(200);
         served.push((await font.body()).length);
       }
 
       expect(served.sort((a, b) => a - b)).toEqual(
-        [sizes.hebrew, sizes.latin].sort((a, b) => a - b),
+        [sizes.hebrew, sizes.latin, sizes.latinExt].sort((a, b) => a - b),
       );
-      expect(served, 'latin-ext must never be preloaded').not.toContain(sizes.latinExt);
+    } finally {
+      await anon.dispose();
+    }
+  });
+
+  test('emits no font preload, which is the nonce\'s second measured cost', async ({
+    baseURL,
+  }) => {
+    // A TRIPWIRE, not an endorsement -- the same shape as the `'unsafe-inline'`
+    // assertion ADR-0051 inverted. Reading `headers()` in the root layout for
+    // the CSP nonce makes every page route dynamic, and under a dynamic render
+    // Next emits no `<link rel="preload" as="font">`. That was not predicted by
+    // the plan; it was found by this suite, and it is recorded here so the cost
+    // is a fact in the repository rather than a thing someone rediscovers.
+    //
+    // WHEN THIS FAILS, something good has happened: a Next upgrade re-emitting
+    // preloads under dynamic render, or the nonce arriving some other way. The
+    // right response is to restore the real assertion -- exactly two links,
+    // hebrew and latin by byte size, never latin-ext -- not to widen this one.
+    const anon = await playwrightRequest.newContext({ baseURL });
+    try {
+      const html = await (await anon.get(SIGN_IN)).text();
+
+      expect(
+        html.match(/<link[^>]*as="font"[^>]*>/g) ?? [],
+        'font preloads are back -- restore the hebrew+latin assertion',
+      ).toHaveLength(0);
     } finally {
       await anon.dispose();
     }

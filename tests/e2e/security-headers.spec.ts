@@ -91,7 +91,10 @@ test.describe('security headers', () => {
     const csp = (await headersFor(request, '/auth/sign-in'))['content-security-policy'];
 
     expect(csp).toBeTruthy();
-    expect(csp).toContain("default-src 'self'");
+    // `'none'`, not `'self'`: `default-src` is the fallback for every fetch
+    // directive the policy does not name, and all of them are named.
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("media-src 'none'");
     expect(csp).toContain("base-uri 'self'");
     expect(csp).toContain("form-action 'self'");
     expect(csp).toContain("object-src 'none'");
@@ -103,6 +106,53 @@ test.describe('security headers', () => {
     // this stack answers on plain HTTP at a non-localhost host. See the note in
     // frontend/src/lib/security-headers.ts -- it cost a full e2e run.
     expect(csp).not.toContain('upgrade-insecure-requests');
+  });
+
+  test('sign-in carries a per-request nonce and no unsafe-inline on script-src', async ({
+    request,
+  }) => {
+    // THE ROUND-3 HIGH, on the wire. The unit suite proves `cspFor` builds the
+    // nonce; only this layer proves middleware mints one, sends it, and that
+    // `next.config.ts` is not quietly sending a second policy alongside it.
+    const response = await request.get('/auth/sign-in');
+    expect(response.status()).toBe(200);
+    const csp = response.headers()['content-security-policy'];
+
+    const scriptSrc = /script-src[^;]*/.exec(csp)?.[0];
+    expect(scriptSrc, 'no script-src directive at all').toBeTruthy();
+    expect(scriptSrc).toMatch(/'nonce-[A-Za-z0-9+/_-]+={0,2}'/);
+    // Scoped to script-src: `style-src 'unsafe-inline'` is a separate,
+    // still-open decision (dynamic style attributes and the srcdoc print
+    // frame), and asserting on the whole header would fail for that reason.
+    expect(scriptSrc).not.toContain("'unsafe-inline'");
+  });
+
+  test('sends exactly ONE CSP header, so the browser enforces no intersection', async ({
+    request,
+  }) => {
+    // The regression that moving the policy into middleware risks most. If
+    // `next.config.ts` ever sends one again, the browser enforces the
+    // INTERSECTION of both -- a directive set with no nonce in it -- and
+    // nothing inline runs. Node joins repeated headers with ', ', so a second
+    // policy shows up as a second `script-src` inside one string.
+    const csp = (await headersFor(request, '/auth/sign-in'))['content-security-policy'];
+
+    expect(csp.split('script-src').length - 1, 'two policies were merged').toBe(1);
+    expect(csp.split('default-src').length - 1).toBe(1);
+  });
+
+  test('mints a different nonce on every request, not one per build', async ({ request }) => {
+    // A nonce baked at build time is a nonce an attacker reads off one response
+    // and writes into the next, which would leave the policy no stronger than
+    // the `'unsafe-inline'` it replaced.
+    const nonceOf = async () => {
+      const csp = (await headersFor(request, '/auth/sign-in'))['content-security-policy'];
+      return /'nonce-([A-Za-z0-9+/_-]+={0,2})'/.exec(csp)?.[1];
+    };
+
+    const [first, second] = [await nonceOf(), await nonceOf()];
+    expect(first).toBeTruthy();
+    expect(second).not.toBe(first);
   });
 
   test('the CSP still allows the schemes the attachment preview renders with', async ({
@@ -128,7 +178,13 @@ test.describe('security headers', () => {
     const assetPath = await anyStaticAssetPath(request);
     const headers = await headersFor(request, assetPath);
 
-    expect(headers['content-security-policy'], `CSP on ${assetPath}`).toBeTruthy();
+    // NO CSP here, and that is the accepted cost of the nonce rather than an
+    // oversight. The policy is per-request now, so it comes from middleware,
+    // and `config.matcher` excludes `_next/static` -- which is the right place
+    // to lose it: a CSP applies to the DOCUMENT that loads a script, never to
+    // the script file's own response. The seven below are what matter on an
+    // asset, and they still arrive from `headers()`.
+    expect(headers['content-security-policy'], `CSP on ${assetPath}`).toBeUndefined();
     for (const [key, value] of Object.entries(REQUIRED_HEADERS)) {
       expect(headers[key], `${key} on ${assetPath}`).toBe(value);
     }
@@ -187,6 +243,9 @@ test.describe('security headers', () => {
     const headers = await headersFor(request, '/auth/sign-in');
 
     expect(headers['cache-control']).toBe('no-store');
+    // Still truthy, though it now comes from middleware rather than from either
+    // `headers()` rule -- which is itself worth asserting here: the two layers
+    // have to coexist on this exact path.
     expect(headers['content-security-policy']).toBeTruthy();
     for (const [key, value] of Object.entries(REQUIRED_HEADERS)) {
       expect(headers[key], `${key} must survive the second matching rule`).toBe(value);
