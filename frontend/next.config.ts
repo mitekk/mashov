@@ -40,11 +40,19 @@ const nextConfig: NextConfig = {
    * header is for and, more importantly, for the two `blob:` sources the
    * attachment preview cannot render without.
    *
+   * CONTENT-SECURITY-POLICY IS NOT IN THIS LIST, and must not be added back.
+   * It carries a per-request nonce now, so `middleware.ts` is its only sender;
+   * `headers()` is evaluated once at build time and cannot produce one. A
+   * static policy sent alongside the middleware's would be INTERSECTED with it
+   * by the browser -- a directive set containing no nonce, which is to say
+   * nothing inline runs and nothing hydrates. See ADR-0051.
+   *
    * Two things this does NOT reach, both deliberate:
    *  - Redirects from `middleware.ts`. An anonymous request to a gated path is
-   *    answered 302 before it becomes a page, so it carries none of these; the
+   *    answered 307 before it becomes a page, so it carries none of these; the
    *    `/auth/sign-in` it lands on carries all of them. A redirect has no
-   *    document for a policy to govern.
+   *    document for a policy to govern. (The CSP is the exception, since
+   *    middleware sets that one on every response it returns itself.)
    *  - The upstream's own headers on `/api/v1/**`. That route handler copies
    *    the backend response's headers wholesale, and the backend runs helmet,
    *    so those paths were already covered and may now answer with two values

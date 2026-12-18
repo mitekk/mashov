@@ -5,7 +5,9 @@
  * data worth unit-testing (see `security-headers.test.ts` -- a misspelled
  * directive is dropped by browsers silently, not rejected), and the config file
  * already imports a sibling (`./package.json`), so a relative import from it is
- * established practice rather than a new pattern.
+ * established practice rather than a new pattern. `middleware.ts` imports
+ * `cspFor` from here for the same reason: one module owns the policy, whichever
+ * layer puts it on the wire.
  *
  * WHY HERE AND NOT CLOUDFLARE. A transform rule on the zone would apply to the
  * live site only: no docker-compose, no e2e, no review, no history. These
@@ -23,16 +25,39 @@
  */
 
 /**
- * `script-src` keeps `'unsafe-inline'`, deliberately.
+ * `script-src` carries a PER-REQUEST NONCE, and no `'unsafe-inline'`.
  *
- * `/auth/sign-in` is prerendered (`x-nextjs-prerender: 1`) and its HTML carries
- * seven inline `self.__next_f.push(...)` streaming scripts whose content
- * changes per build, plus the theme bootstrap in `layout.tsx` that has to run
- * before paint to avoid a flash. Hashes are therefore unmaintainable, and a
- * nonce has to come from middleware -- which makes every page dynamic and costs
- * the prerender. The directives that actually contain an injection
- * (`frame-ancestors`, `object-src`, `base-uri`, `form-action`, and a scoped
- * `default-src`/`connect-src`) cost nothing and ship now. See ADR-0049.
+ * ADR-0049 shipped `'unsafe-inline'` on the premise that "nothing in the app
+ * renders user-authored HTML". `git grep dangerouslySetInnerHTML` finds five
+ * sites, and three of them parse school-authored HTML arriving from Mashov
+ * through DOMPurify: `lib/richText.ts:82` -> `ui/RichTextContent.tsx`,
+ * `conversation/MessageBubble.tsx` (mail bodies), and `lib/blob-actions.ts`,
+ * which builds a same-origin, deliberately unsandboxed `srcdoc` print frame.
+ * All three predate the CSP. The premise was false when it was written.
+ *
+ * WHY THAT CHANGES THE ANSWER. HTML assigned through `innerHTML` never executes
+ * a `<script>` -- the HTML spec forbids it -- so the realistic payload out of a
+ * sanitizer bypass is an inline event handler (`<img onerror=…>`) or a
+ * `javascript:` URL. Those are exactly and only what `'unsafe-inline'`
+ * re-enables, and a nonce cannot whitelist them: nonces apply to script
+ * ELEMENTS, never to attributes. So this directive is not "protection for a
+ * page with no user content on it" -- it is the control between a DOMPurify
+ * bypass and a parent's session cookie on /inbox.
+ *
+ * WHY A NONCE IS VIABLE AND HASHES ARE NOT. Verified against the installed
+ * 15.5.29, not assumed: `next/dist/server/app-render/app-render.js:109` reads
+ * the `content-security-policy` REQUEST header and extracts the nonce via
+ * `get-script-nonce-from-header.js` (`script-src` first, `default-src` as
+ * fallback), then stamps it on every script it injects -- the bootstrap and the
+ * per-build `self.__next_f.push(...)` flight chunks included. `middleware.ts`
+ * sets that request header; this function builds its value.
+ *
+ * WHAT IT COSTS. Reading `headers()` in the root layout opts every page route
+ * out of static generation. `/auth/sign-in` loses `x-nextjs-cache: HIT`; it is
+ * already `cf-cache-status: DYNAMIC` and `no-store`, so only Next's own
+ * full-route cache goes, not anything at the edge. `/sitemap.xml` and
+ * `/opengraph-image` do not use the root layout and keep their prerender. See
+ * ADR-0051, which supersedes ADR-0049 on this directive.
  */
 /**
  * `next dev` cannot execute a single client module without `'unsafe-eval'`.
@@ -55,7 +80,15 @@
  */
 const isDevServer = process.env.NODE_ENV === 'development';
 
-const CSP_DIRECTIVES: Record<string, readonly string[]> = {
+/**
+ * The whole policy for one request, in the order it is serialised.
+ *
+ * A function rather than a constant because exactly one directive is not
+ * constant: `script-src` carries that request's nonce. Everything else is
+ * fixed, and `script-src` stays in the position it has always held so that a
+ * diff of the emitted header reads as one changed directive.
+ */
+const cspDirectives = (nonce: string): Record<string, readonly string[]> => ({
   // `'none'`, not `'self'`. `default-src` is a FALLBACK: it answers for every
   // fetch directive the policy does not name, which makes `'self'` a standing
   // permission for whatever sink nobody thought of. Every directive this app
@@ -69,7 +102,11 @@ const CSP_DIRECTIVES: Record<string, readonly string[]> = {
   'form-action': ["'self'"],
   'script-src': [
     "'self'",
-    "'unsafe-inline'",
+    // The form `get-script-nonce-from-header.js` matches:
+    // /^'nonce-([A-Za-z0-9+/_-]+={0,2})'$/. Written any other way it is
+    // silently not found, and Next then injects its bootstrap and flight chunks
+    // with no nonce at all.
+    `'nonce-${nonce}'`,
     ...(isDevServer ? ["'unsafe-eval'"] : []),
     'https://*.googletagmanager.com',
   ],
@@ -135,20 +172,44 @@ const CSP_DIRECTIVES: Record<string, readonly string[]> = {
   // a same-origin relative URL or an explicit https:// analytics host, so there
   // is no http:// reference for it to upgrade, and HSTS already pins the
   // document itself to HTTPS in production.
-};
+});
 
-/** Serialised so that no directive can pick up a stray or trailing `;`. */
-const contentSecurityPolicy = Object.entries(CSP_DIRECTIVES)
-  .map(([directive, sources]) => [directive, ...sources].join(' '))
-  .join('; ');
+/**
+ * The serialised policy for one request.
+ *
+ * `'strict-dynamic'` is deliberately NOT in it. It would make browsers ignore
+ * `'self'` and the googletagmanager host entirely -- a larger change than this
+ * one, with a different failure mode (gtag.js refused in production only) --
+ * and the flight chunks do not need it: Next nonces them directly.
+ */
+export function cspFor({ nonce }: { nonce: string }): string {
+  // Serialised so that no directive can pick up a stray or trailing `;`.
+  return Object.entries(cspDirectives(nonce))
+    .map(([directive, sources]) => [directive, ...sources].join(' '))
+    .join('; ');
+}
 
 export interface SecurityHeader {
   key: string;
   value: string;
 }
 
+/**
+ * The seven headers that are the same on every response, Content-Security-Policy
+ * excluded.
+ *
+ * The CSP left this list when it gained a nonce: `next.config.ts`'s `headers()`
+ * is evaluated once at build time and cannot produce a per-request value, and a
+ * static policy sent ALONGSIDE the middleware's one would be intersected with
+ * it by the browser -- a policy with no nonce in it, which is to say nothing
+ * inline runs. `middleware.ts` is the only sender now.
+ *
+ * The cost is `/_next/static/**`, which `config.matcher` excludes from
+ * middleware: those responses carry these seven and no CSP. That is the right
+ * place to lose it. A CSP governs the document that loads a script; it has no
+ * effect on the script file's own response.
+ */
 export const securityHeaders: readonly SecurityHeader[] = [
-  { key: 'Content-Security-Policy', value: contentSecurityPolicy },
   // Matches helmet's default on the backend. No `preload`: that is an
   // apex-level commitment for all of mitya.dev, not this app's to make.
   { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
