@@ -169,6 +169,35 @@ test.describe('security headers', () => {
     expect(csp).toMatch(/frame-src[^;]*\bblob:/);
   });
 
+  test('the /favicon.ico 404 is an HTML document, so it carries the policy too', async ({
+    request,
+  }) => {
+    // A HOLE THIS CHANGE OPENED AND THIS TEST CLOSES. There is no
+    // `public/favicon.ico` and no `app/favicon.ico` -- only `favicon.svg` --
+    // so this path falls through to the App Router and renders
+    // `not-found.tsx` through the root layout: a full HTML body, answered 404,
+    // reachable anonymously. `config.matcher` used to exclude it, which was
+    // harmless while `next.config.ts` sent the CSP on `/:path*` and became a
+    // document with NO policy the moment middleware took the header over.
+    //
+    // Worse than "no policy": Next trusts an inbound `content-security-policy`
+    // request header as its nonce source, and on an unmatched path nothing
+    // overwrites it. Measured before the fix -- this request stamped
+    // `'nonce-attackerchosen'` onto 26 of Next's injected <script> tags.
+    const response = await request.get('/favicon.ico', {
+      headers: { 'content-security-policy': "script-src 'nonce-YXR0YWNrZXJjaG9zZW4='" },
+    });
+
+    expect(response.headers()['content-type'], 'not a document any more?').toContain('text/html');
+    const csp = response.headers()['content-security-policy'];
+    expect(csp, 'an HTML document with no CSP').toBeTruthy();
+    expect(csp).toMatch(/'nonce-[A-Za-z0-9+/_-]+={0,2}'/);
+    expect(csp, 'the client chose the nonce').not.toContain('YXR0YWNrZXJjaG9zZW4=');
+    expect(await response.text(), 'the client chose the nonce').not.toContain(
+      'YXR0YWNrZXJjaG9zZW4=',
+    );
+  });
+
   test('static assets carry the baseline too, though middleware never sees them', async ({
     request,
   }) => {
@@ -195,9 +224,13 @@ test.describe('security headers', () => {
   }) => {
     // `/api/v1/**` goes through a route handler that copies the upstream
     // response's headers wholesale, and the backend runs helmet() -- so these
-    // paths were already covered before this change, and may now carry two
-    // values for some of them. Either way the assertion is that the protection
-    // is present, not which layer put it there.
+    // paths were already covered before this change. They do NOT end up with
+    // two CSPs: `send-response.js` appends a route-handler header only when
+    // the name is in `headersWithMultipleValuesAllowed` or absent, and
+    // `content-security-policy` is in neither case here, so helmet's upstream
+    // policy is dropped in favour of the middleware's stricter one. Either way
+    // the assertion is that the protection is present, not which layer put it
+    // there.
     const headers = await headersFor(request, '/api/v1/auth/schools');
 
     expect(headers['content-security-policy']).toBeTruthy();
@@ -212,10 +245,17 @@ test.describe('security headers', () => {
     // own older docs say -- that a `Cache-Control` set in `next.config` is
     // overwritten for App Router pages. In 15.5.29 it is not:
     // `send-payload.js:59` only sets the computed value when the response does
-    // not already carry one. But reading the source is not measuring it, and
-    // `/auth/sign-in` is prerendered (`x-nextjs-prerender: 1`), so without the
-    // guard this answers `s-maxage=31536000` -- the single most important
-    // assertion in this file, because it is the one a Next upgrade can quietly
+    // not already carry one. But reading the source is not measuring it, which
+    // is why this is asserted on the wire.
+    //
+    // ADR-0051 WEAKENED THE ORIGINAL REASON, and the test is kept anyway. It
+    // used to read "`/auth/sign-in` is prerendered (`x-nextjs-prerender: 1`),
+    // so without the guard this answers `s-maxage=31536000`". That route is
+    // dynamic now, and a dynamic render's own default is already
+    // `private, no-cache, no-store, max-age=0, must-revalidate`. So the gap
+    // this closes is narrower than it was -- but the rule in `next.config.ts`
+    // is still the only thing that states `no-store` deliberately, and it is
+    // still what a Next upgrade or a return to prerendering could quietly
     // reverse.
     for (const path of ['/auth/sign-in', '/auth/forgot-password']) {
       const headers = await headersFor(request, path);

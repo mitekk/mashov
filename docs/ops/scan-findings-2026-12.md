@@ -475,13 +475,25 @@ curl -sSD - -o /dev/null https://mashov.mitya.dev/auth/sign-in | grep -i strict-
 
 ## Found while fixing, round 3
 
-- **A dynamic render emits no font preloads.** Not predicted by the plan;
-  `fonts.spec.ts:35` caught it on the first full e2e run. Isolated with two real
-  builds on the same tree: a hardcoded nonce prerenders 17 routes and emits 2
-  `<link rel="preload" as="font">`; the `headers()` nonce prerenders 2 and emits
-  0. The cause is dynamic rendering, which a nonce requires — not the nonce.
-  Accepted and recorded in ADR-0051; the fonts still load from the stylesheet's
-  `@font-face` rules, and `fonts.spec.ts` now sources its URLs there.
+- **A dynamic render moves the font preloads into a `Link:` response header.**
+  `fonts.spec.ts:35` caught the change on the first full e2e run — two
+  `<link rel="preload" as="font">` expected in the HTML, zero received — and it
+  was first written up here and in ADR-0051 as a *regression*. It is not: the
+  same two entries (hebrew 7336 B, latin 22056 B; latin-ext still excluded) come
+  back as `Link: …; rel=preload; as="font"`, which browsers act on earlier than
+  a `<head>` tag because the header precedes the first body byte. Corrected
+  before merge; `fonts.spec.ts` keeps its original assertion and reads the
+  header. **The lesson is the one this file keeps relearning**: a test failing
+  is evidence that something moved, not evidence of what it cost.
+- **`/favicon.ico` was an anonymous HTML document with no CSP.** Found by review,
+  not by the suite — no spec requested it. `config.matcher` excluded it, which
+  was harmless while `next.config.ts` sent the policy on `/:path*`; once
+  middleware owned the header it was a 404 rendered **through the root layout**
+  (there is no `favicon.ico` file, only `favicon.svg`) carrying no policy, and
+  with nothing overwriting the inbound `content-security-policy` request header
+  Next reads its nonce from. Measured: 26 injected `<script>` tags stamped with a
+  client-supplied nonce. The matcher now excludes only `_next/static` and
+  `_next/image`, and an e2e case covers it.
 - **Next trusts an inbound `content-security-policy` request header.** It is how
   the nonce reaches the renderer, which means a client could otherwise choose
   the nonce. `middleware.ts` overwrites it before any branch;

@@ -103,6 +103,14 @@ const cspDirectives = (nonce: string): Record<string, readonly string[]> => ({
   'object-src': ["'none'"],
   'frame-ancestors': ["'none'"],
   'form-action': ["'self'"],
+  // KEEP THIS THE ONLY `script-src`-PREFIXED KEY, and keep it first among any
+  // that are added. Next's extractor does
+  // `directives.find(dir => dir.startsWith('script-src'))`, so a
+  // `script-src-elem` or `script-src-attr` inserted ABOVE this line would be
+  // read in its place, no nonce would be found, and every script Next injects
+  // would lose the attribute -- a blank page whose only symptom is console
+  // violations. That is the likely next step toward `'strict-dynamic'`, so it
+  // is written down here rather than discovered then.
   'script-src': [
     "'self'",
     // The form `get-script-nonce-from-header.js` matches:

@@ -55,9 +55,12 @@ const nextConfig: NextConfig = {
    *    middleware sets that one on every response it returns itself.)
    *  - The upstream's own headers on `/api/v1/**`. That route handler copies
    *    the backend response's headers wholesale, and the backend runs helmet,
-   *    so those paths were already covered and may now answer with two values
-   *    for a few of these. Harmless: CSP governs a document, and nothing
-   *    renders an API response as one.
+   *    so those paths were already covered and may answer with two values for a
+   *    few of these. Not for the CSP, though: `send-response.js` appends a
+   *    route-handler header only when the name allows multiple values or is
+   *    absent, so helmet's upstream policy is dropped and the middleware's
+   *    stricter one is what ships. Harmless either way -- a CSP governs a
+   *    document, and nothing renders an API response as one.
    */
   async headers() {
     return [

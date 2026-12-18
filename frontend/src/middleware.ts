@@ -124,6 +124,12 @@ export function middleware(request: NextRequest) {
   const policy = cspFor({ nonce });
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('content-security-policy', policy);
+  // Next's extractor reads
+  // `headers['content-security-policy'] || headers['content-security-policy-report-only']`
+  // (app-render.js:108), so report-only is a SECOND nonce source. The `set`
+  // above shadows it today, which leaves the protection resting on an `||` in
+  // Next internals; deleting it makes the overwrite unconditional.
+  requestHeaders.delete('content-security-policy-report-only');
   requestHeaders.set('x-nonce', nonce);
 
   /** Every response this function returns, carrying the policy it just minted. */
@@ -177,8 +183,29 @@ export function middleware(request: NextRequest) {
   return pass();
 }
 
+/**
+ * EXCLUDE ONLY WHAT CANNOT RETURN A DOCUMENT.
+ *
+ * This list stopped being a performance tweak the moment the CSP moved out of
+ * `next.config.ts`: a path excluded here now gets no policy at all, and
+ * nothing clears the inbound `content-security-policy` request header Next
+ * trusts as its nonce source.
+ *
+ * `favicon.ico` and `manifest.json` used to be excluded and must not be.
+ * Measured: there is no `public/favicon.ico` and no `app/favicon.ico` -- only
+ * `favicon.svg` -- so `/favicon.ico` falls through to the App Router and
+ * renders `not-found.tsx` THROUGH the root layout, answering 404 with a full
+ * HTML document. Excluded, it carried none of this policy, and a request
+ * sending `content-security-policy: script-src 'nonce-attackerchosen'` had
+ * that nonce stamped onto 26 of Next's injected scripts. Both are listed in
+ * PUBLIC_FILES above, so they take the first branch and cost one `startsWith`.
+ *
+ * The two that stay are safe because a CSP governs the document that LOADS a
+ * script, never the script file's own response: `/_next/static/*` answers an
+ * asset or a `text/plain` 404, `/_next/image` an image or a 400.
+ */
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|manifest.json).*)',
+    '/((?!_next/static|_next/image).*)',
   ],
 };

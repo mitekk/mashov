@@ -4,7 +4,7 @@
 - **Status**: Accepted
 - **Deciders**: User, Frontend agent
 - **Supersedes**: the `script-src` decision in [ADR-0049](0049-frontend-security-headers.md) — **only** that one. Every other header, directive and omission ADR-0049 records still stands, including the deliberate absence of COEP, `upgrade-insecure-requests` and HSTS `preload`.
-- **Related**: [ADR-0043](0043-self-hosted-font.md) — the self-hosted font, whose preload links are the second cost measured below · [ADR-0050](0050-no-store-by-default-on-api-responses.md) — the other half of the same round of scan work
+- **Related**: [ADR-0043](0043-self-hosted-font.md) — the self-hosted font, whose preload links move from the HTML to a `Link:` response header under this change · [ADR-0050](0050-no-store-by-default-on-api-responses.md) — the other half of the same round of scan work
 
 ## Context and Problem Statement
 
@@ -141,10 +141,10 @@ was the only one still inheriting (`grep` finds no `<video>`, `<audio>` or
 Reading `headers()` in the root layout opts every route that uses it out of
 static generation. Measured both ways on the same tree, two real builds:
 
-| | prerendered routes | font preloads |
-|---|---|---|
-| hardcoded nonce (no `headers()`) | 17 | 2 |
-| `headers()` nonce | 2 | 0 |
+| | prerendered routes |
+|---|---|
+| hardcoded nonce (no `headers()`) | 17 |
+| `headers()` nonce | 2 |
 
 The two survivors are exactly `/sitemap.xml` and `/opengraph-image`, neither of
 which uses the root layout — so ADR-0049's note about the OG card coming off a
@@ -153,23 +153,35 @@ already `cf-cache-status: DYNAMIC` and `no-store` (ADR-0050), so nothing is lost
 at the edge, only Next's own full-route cache. These shells are thin wrappers
 around client components.
 
-### The font preloads — a second cost, not predicted
+### The font preloads — not a cost. They moved to a response header.
 
-**This was not in the plan. The e2e suite found it.** `fonts.spec.ts:35` failed
-on the first full run: two `<link rel="preload" as="font">` expected, zero
-received. Isolating it took one extra build — the table above is that
-experiment, and it shows the cause is **dynamic rendering**, which a nonce
-requires, not the nonce itself.
+**Recorded here because this ADR first claimed the opposite.** `fonts.spec.ts:35`
+failed on the first full e2e run — two `<link rel="preload" as="font">`
+expected, zero received — and that was taken for a regression caused by dynamic
+rendering. It is not. Under a dynamic render Next emits font preloads as a
+**`Link:` response header** instead of markup:
 
-The fonts still load, from the `@font-face` rules in the preloaded stylesheet;
-what is gone is the head start, so Hebrew text paints one round trip later in
-`Assistant Fallback`. ADR-0043's `adjustFontFallback` shim keeps that face
-metric-matched (`size-adjust: 92.87%`), so the swap carries little layout shift.
-Accepted against closing a HIGH. `fonts.spec.ts` keeps every guarantee that did
-not depend on the preload links — all three subsets, served anonymously from
-`/_next/static/media`, identified by byte size, never `gstatic` — by sourcing
-the URLs from the stylesheet, and the preload count becomes its own tripwire
-test that fails the day a Next upgrade brings them back.
+```
+link: </_next/static/media/0e7e88f8d82ce2cd.p.woff2>; rel=preload; as="font";
+      crossorigin=""; nonce="…"; type="font/woff2",
+      </_next/static/media/67ea4463d4a1f79e-s.p.woff2>; rel=preload; as="font"; …
+
+<link … as="font"> in the HTML : 0
+Link: entries with as="font"   : 2
+byte sizes of those two URLs   : 7336, 22056   = assistant-hebrew, assistant-latin
+latin-ext (11224)              : not preloaded
+```
+
+Exactly the hebrew + latin pair #32 established, latin-ext still excluded — and
+acted on *earlier* than a `<head>` tag would be, since the header precedes the
+first body byte. So there is no second cost: the prerender loss above is the
+only one this change pays.
+
+`fonts.spec.ts` keeps its original assertion verbatim in substance — exactly two
+preloads, hebrew and latin identified by byte size against the committed files,
+never latin-ext, `crossorigin` present, never `gstatic` — reading the `Link:`
+header rather than the HTML. The guarantee did not change; only where to look
+for it did.
 
 ### What did not change
 
@@ -197,3 +209,31 @@ attachment path.
   assertion while failing 304 browser-driving tests. It loads `/inbox` and
   `/auth/sign-in` with zero CSP violations, and proves the theme bootstrap ran
   **before `<body>` existed**, which is the only way to catch a light-mode flash.
+
+## Correction, same day
+
+Two things in this record were wrong when first written, both found by a review
+of the branch before merge, and both re-measured against the running container
+rather than argued:
+
+1. **`/favicon.ico` was left with no policy at all.** `config.matcher` excluded
+   it, which was harmless while `next.config.ts` sent the CSP on `/:path*`. It
+   stopped being harmless here: there is no `public/favicon.ico` and no
+   `app/favicon.ico` — only `favicon.svg` — so the path falls through to the App
+   Router and renders `not-found.tsx` **through the root layout**, answering 404
+   with a full HTML document, anonymously reachable. With middleware never
+   running, nothing overwrote the inbound `content-security-policy` request
+   header either: a request sending `script-src 'nonce-attackerchosen'` had that
+   nonce stamped onto 26 of Next's injected `<script>` tags, on a response with
+   no policy to enforce it. The matcher now excludes only `_next/static` and
+   `_next/image`, neither of which can return a document, and
+   `tests/e2e/security-headers.spec.ts` asserts the `/favicon.ico` 404 carries a
+   nonce the client did not choose.
+2. **The font-preload "cost" above did not exist** — see that section, now
+   corrected. A real test guarantee had been retired to accommodate a regression
+   that never happened; it is restored.
+
+Also hardened while here: `content-security-policy-report-only` is deleted from
+the forwarded request headers. `app-render.js:108` reads it as a fallback nonce
+source, so it was shadowed only by the primary always being set — the protection
+rested on an `||` in Next internals rather than on this middleware.

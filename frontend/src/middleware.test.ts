@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-import { middleware } from './middleware';
+import { config, middleware } from './middleware';
 
 /**
  * The gate answers BEFORE the proxy route, so the backend's `no-store` never
@@ -91,14 +91,17 @@ describe('middleware — the per-request CSP nonce', () => {
     expect(/script-src[^;]*/.exec(csp!)![0]).not.toContain("'unsafe-inline'");
   });
 
-  it('sends exactly one CSP header, because a browser intersects two', () => {
-    // `next.config.ts` no longer sends one; if it ever does again, the policies
-    // are intersected and nothing inline runs. Node lowercases and joins
-    // repeated headers with ', ', so a second value shows up as a comma inside
-    // this one string.
+  it('emits one script-src, not two, in the policy it builds', () => {
+    // SCOPED HONESTLY. A unit test of `middleware()` cannot observe
+    // `next.config.ts`, and `headers.set()` cannot produce a duplicate header,
+    // so this does NOT prove "exactly one CSP header on the wire" -- the e2e
+    // test of that name does, by counting both `script-src` and `default-src`
+    // on a real response. What this proves is narrower and still worth having:
+    // `cspFor` serialises each directive once.
     const csp = middleware(pageRequest('/home')).headers.get('content-security-policy');
 
-    expect(csp!.split('script-src').length - 1, 'two policies were merged').toBe(1);
+    expect(csp!.split('script-src').length - 1).toBe(1);
+    expect(csp!.split('default-src').length - 1).toBe(1);
   });
 
   it('forwards the nonce to Next on the request header Next actually reads', () => {
@@ -155,6 +158,22 @@ describe('middleware — the per-request CSP nonce', () => {
     expect(response.headers.get('content-security-policy')).not.toContain('nonce-YXR0YWNrZXI=');
   });
 
+  it('clears the report-only header, which is Next\'s SECOND nonce source', () => {
+    // `app-render.js:108` reads
+    // `headers['content-security-policy'] || headers['content-security-policy-report-only']`.
+    // The fallback is shadowed today only because the primary is always set --
+    // which makes the protection rest on an `||` in Next internals rather than
+    // on this function. Deleting it costs one line and makes the invariant
+    // above ("overwriting the header on every path") true of BOTH sources.
+    const response = middleware(
+      pageRequest('/auth/sign-in', {
+        'content-security-policy-report-only': "script-src 'nonce-YXR0YWNrZXI='",
+      }),
+    );
+
+    expect(forwardedRequestHeader(response, 'content-security-policy-report-only')).toBeNull();
+  });
+
   it('sends the CSP on the gate\'s own redirect and 401 as well', () => {
     // A redirect has no document for a policy to govern, so this buys nothing
     // directly -- but it means "every response middleware returns carries the
@@ -168,5 +187,48 @@ describe('middleware — the per-request CSP nonce', () => {
         'content-security-policy',
       ),
     ).toBeTruthy();
+  });
+});
+
+/**
+ * …and the matcher, which decides which paths the policy can reach at all.
+ *
+ * A path the matcher excludes gets NO `Content-Security-Policy` now that
+ * `next.config.ts` no longer sends one — and, worse, nothing clears the
+ * inbound `content-security-policy` request header Next trusts as its nonce
+ * source. So the exclusion list is a security boundary, not a performance
+ * tweak, and the only safe members of it are paths that cannot return a
+ * document.
+ */
+describe('middleware config.matcher', () => {
+  const matches = (pathname: string) =>
+    new RegExp(`^${config.matcher[0]}$`).test(pathname);
+
+  it('covers /favicon.ico, which renders the root layout and so IS a document', () => {
+    // MEASURED, against the running container: there is no
+    // `public/favicon.ico` and no `app/favicon.ico` -- only `favicon.svg`. So
+    // this path falls through to the App Router, renders `not-found.tsx`
+    // through the async root layout, and answers 404 with a full HTML body.
+    // Excluded from the matcher it carried no policy at all, and a request
+    // sending `content-security-policy: script-src 'nonce-attackerchosen'`
+    // had that value stamped onto 26 of Next's injected <script> tags.
+    expect(matches('/favicon.ico')).toBe(true);
+  });
+
+  it('covers /manifest.json, so its PUBLIC_FILES entry is not dead code', () => {
+    // `/manifest.json` and `/favicon.ico` are both listed in PUBLIC_FILES
+    // above, which only means anything if the matcher lets them reach
+    // `isPublicPath`. Excluded from the matcher, those two entries were
+    // unreachable.
+    expect(matches('/manifest.json')).toBe(true);
+  });
+
+  it('still excludes only the two prefixes that cannot return a document', () => {
+    // These stay out, and it costs nothing: a CSP governs the document that
+    // loads a script, never the script file's own response. `/_next/image`
+    // answers an image or a 400, `/_next/static/*` an asset or a text/plain
+    // 404 -- neither can execute a nonce.
+    expect(matches('/_next/static/chunks/main-app-abc123.js')).toBe(false);
+    expect(matches('/_next/image')).toBe(false);
   });
 });
