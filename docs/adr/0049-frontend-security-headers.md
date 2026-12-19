@@ -1,7 +1,7 @@
 # ADR-0049: The Frontend's CSP Ships Pragmatic Now — `'unsafe-inline'` on `script-src`, Everything Else Tight
 
 - **Date**: 2026-12-16
-- **Status**: Accepted
+- **Status**: Accepted — **superseded in part by [ADR-0051](0051-csp-nonce-over-unsafe-inline.md)**, which replaces the `script-src` decision below. Its decision driver ("nothing in the app renders user-authored HTML") was false when written: `git grep dangerouslySetInnerHTML dc583d1` finds five sites, three of them school-authored HTML through DOMPurify. Everything else in this record still stands, and the body below is left as written — it is a dated record, not a living document.
 - **Deciders**: User, Frontend agent
 - **Related**: [ADR-0041](0041-self-hosted-image-optimization.md) and [ADR-0043](0043-self-hosted-font.md) — the same "this deployment has no CDN in front of the app, so do it in the container" reasoning that keeps these headers in the repo rather than on the zone
 

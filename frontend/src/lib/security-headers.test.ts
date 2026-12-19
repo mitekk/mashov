@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { noStoreHeaders, securityHeaders } from './security-headers';
+import { cspFor, noStoreHeaders, securityHeaders } from './security-headers';
 
 /**
  * The frontend's security-header baseline.
@@ -28,7 +28,16 @@ function headerValue(key: string): string {
   return match.value;
 }
 
-const csp = parseCsp(headerValue('Content-Security-Policy'));
+/**
+ * A stand-in for what `middleware.ts` mints per request.
+ *
+ * The policy is no longer a constant: `script-src` carries a per-request nonce
+ * instead of `'unsafe-inline'`, so these tests build one the way the middleware
+ * does. The value is arbitrary -- what matters is that it reaches `script-src`
+ * in the exact `'nonce-…'` form Next's own extractor recognises.
+ */
+const NONCE = 'dGVzdC1ub25jZS0xMjM0';
+const csp = parseCsp(cspFor({ nonce: NONCE }));
 
 describe('securityHeaders', () => {
   it('sends each header the backend already sends, so the two origins agree', () => {
@@ -38,7 +47,12 @@ describe('securityHeaders', () => {
     // again.
     const keys = securityHeaders.map((h) => h.key.toLowerCase());
 
-    expect(keys).toContain('content-security-policy');
+    // Content-Security-Policy is deliberately NOT in this list any more -- it
+    // carries a per-request nonce, so `middleware.ts` sends it and
+    // `next.config.ts` must not, or the browser receives two policies and
+    // enforces their intersection. The test below is the one that holds the
+    // line on that.
+    expect(keys).not.toContain('content-security-policy');
     expect(keys).toContain('strict-transport-security');
     expect(keys).toContain('x-content-type-options');
     expect(keys).toContain('x-frame-options');
@@ -96,7 +110,24 @@ describe('securityHeaders', () => {
     // reaching anywhere useful.
     expect(csp['base-uri']).toEqual(["'self'"]);
     expect(csp['form-action']).toEqual(["'self'"]);
-    expect(csp['default-src']).toEqual(["'self'"]);
+  });
+
+  it('falls back to nothing, so a directive nobody enumerated fetches nothing', () => {
+    // `default-src 'self'` is a fallback that quietly permits whatever fetch
+    // directive the policy forgets to name. Every directive this app uses is
+    // enumerated above, so the fallback has no legitimate work left to do --
+    // which makes `'none'` free, and makes the next unenumerated sink (a
+    // `<video>`, a prefetch, a future `fenced-frame-src`) fail loudly instead
+    // of inheriting `'self'`.
+    expect(csp['default-src']).toEqual(["'none'"]);
+  });
+
+  it('states media-src rather than implying it, because this app has no media', () => {
+    // `media-src` was the only fetch directive falling back to `default-src`.
+    // grep finds no `<video>`, `<audio>` or `new Audio` anywhere in
+    // frontend/src, so the effective policy was already "no media" -- said by
+    // omission. Said out loud it survives someone widening `default-src` back.
+    expect(csp['media-src']).toEqual(["'none'"]);
   });
 
   it('allowlists analytics on exactly the directives it needs, and no others', () => {
@@ -116,14 +147,50 @@ describe('securityHeaders', () => {
     }
   });
 
-  it('still carries unsafe-inline on script-src, which is the known debt', () => {
-    // Not an oversight and not an endorsement: /auth/sign-in is prerendered and
-    // its HTML carries per-build `self.__next_f.push(...)` streaming scripts, so
-    // hashes are unmaintainable and a nonce needs middleware on every page --
-    // which costs the prerender. ADR-0049 records the trade. This assertion is
-    // here so that removing the debt is a deliberate edit to a test that
-    // explains it, not a surprise.
-    expect(csp['script-src']).toContain("'unsafe-inline'");
+  it('carries no unsafe-inline on script-src, in any environment', () => {
+    // THE DEBT ADR-0049 TOOK ON AND ADR-0051 PAID OFF. The previous version of
+    // this test asserted the opposite and said removing it should be "a
+    // deliberate edit to a test that explains it". This is that edit.
+    //
+    // Why it mattered more than ADR-0049 thought: HTML assigned through
+    // `innerHTML` never executes a `<script>` -- the spec forbids it -- so the
+    // realistic payload out of a DOMPurify bypass is an inline event handler
+    // (`<img onerror=…>`) or a `javascript:` URL, and `'unsafe-inline'` is
+    // exactly and only what re-enables those. A nonce does not whitelist event
+    // handlers, so a nonce'd policy refuses them. Three of the five
+    // `dangerouslySetInnerHTML` sites in this app parse school-authored HTML
+    // from Mashov -- RichTextContent (fed by richText.ts) and MessageBubble's
+    // mail bodies -- and blob-actions.ts's unsandboxed same-origin `srcdoc`
+    // print frame inherits the same policy. So this directive is the control
+    // between a sanitizer bypass and a parent's session cookie.
+    expect(csp['script-src']).not.toContain("'unsafe-inline'");
+  });
+
+  it('puts the nonce on script-src in the exact form Next\'s extractor accepts', () => {
+    // Not cosmetic. `next/dist/server/app-render/app-render.js:109` reads the
+    // `content-security-policy` REQUEST header and runs it through
+    // `get-script-nonce-from-header.js`, whose regex is
+    // `/^'nonce-([A-Za-z0-9+/_-]+={0,2})'$/` against each source in the first
+    // `script-src` (or, failing that, `default-src`) directive. A nonce written
+    // any other way is silently not found, and Next then injects its flight
+    // chunks and bootstrap scripts with no nonce at all -- a blank page whose
+    // only symptom is console violations.
+    expect(csp['script-src']).toContain(`'nonce-${NONCE}'`);
+
+    const nonceSources = csp['script-src'].filter((source) => source.startsWith("'nonce-"));
+    expect(nonceSources).toHaveLength(1);
+    expect(nonceSources[0]).toMatch(/^'nonce-[A-Za-z0-9+/_-]+={0,2}'$/);
+  });
+
+  it('puts the nonce nowhere else, so no other directive is widened by it', () => {
+    // `default-src` is the extractor's fallback, which makes it tempting to put
+    // the nonce there instead. It is `'none'` by design, and a nonce on it would
+    // re-open every unenumerated fetch directive to anything carrying the
+    // attribute.
+    for (const [directive, sources] of Object.entries(csp)) {
+      if (directive === 'script-src') continue;
+      expect(sources.filter((s) => s.startsWith("'nonce-")), directive).toEqual([]);
+    }
   });
 
   it('matches the backend on HSTS, without committing the apex to preload', () => {
@@ -160,7 +227,7 @@ describe('securityHeaders', () => {
     // An empty segment from a stray `;;` or a trailing separator, and a
     // directive whose name carries a capital or an underscore, are both
     // silently dropped rather than rejected.
-    const raw = headerValue('Content-Security-Policy');
+    const raw = cspFor({ nonce: NONCE });
 
     expect(raw).not.toMatch(/;\s*;/);
     expect(raw.trim()).not.toMatch(/;$/);
@@ -221,10 +288,13 @@ describe('securityHeaders', () => {
     vi.stubEnv('NODE_ENV', 'development');
     try {
       const dev = await import('./security-headers');
-      const devCsp = parseCsp(
-        dev.securityHeaders.find((h) => h.key === 'Content-Security-Policy')!.value,
-      );
+      const devCsp = parseCsp(dev.cspFor({ nonce: NONCE }));
       expect(devCsp['script-src']).toContain("'unsafe-eval'");
+      // And still no `'unsafe-inline'`: the dev arm widens eval only. A policy
+      // that quietly restored inline scripts under `next dev` would hide every
+      // violation this change exists to surface, in the one mode a developer
+      // actually watches the console in.
+      expect(devCsp['script-src']).not.toContain("'unsafe-inline'");
     } finally {
       vi.unstubAllEnvs();
       vi.resetModules();
@@ -276,6 +346,28 @@ describe('next.config.ts', () => {
     const baseline = rules.find((rule) => rule.source === '/:path*');
     expect(baseline, 'no rule matching every path').toBeDefined();
     expect(baseline!.headers).toEqual(securityHeaders.map((h) => ({ ...h })));
+  });
+
+  it('sends NO Content-Security-Policy, because middleware owns the nonced one', async () => {
+    // TWO POLICIES ARE NOT TWICE THE PROTECTION. A browser given two
+    // `Content-Security-Policy` headers enforces the INTERSECTION of both, so a
+    // static policy left here alongside the per-request one from middleware
+    // would mean every script has to satisfy a directive set that contains no
+    // nonce -- which is to say, nothing inline runs and nothing hydrates.
+    //
+    // The cost is that `/_next/static/**`, which `config.matcher` excludes from
+    // middleware, now answers with the other seven headers and no CSP. That is
+    // the right trade: a CSP on a .js file governs nothing, because a policy
+    // applies to the document that loads a script, never to the script itself.
+    const { default: nextConfig } = await import('../../next.config');
+    const rules = await nextConfig.headers!();
+
+    for (const rule of rules) {
+      const keys = rule.headers.map((h) => h.key.toLowerCase());
+      expect(keys, `${rule.source} must not carry a CSP`).not.toContain(
+        'content-security-policy',
+      );
+    }
   });
 
   it('keeps no-store in its own narrow rule, away from the immutable assets', () => {

@@ -328,3 +328,183 @@ Two findings persist on purpose, and neither is open work:
   Round one flagged this; this round sharpens it, since the backend being
   directly reachable is exactly why the cache fix had to live there rather than
   in the proxy. Still its own question.
+
+---
+
+# Round 3 — report `a06833d8`, 2026-12-18
+
+Score **76/100** (up from 75): 0 critical, **1 high**, 2 medium, 3 low, 5 info.
+Round 2's thirteen fixes are confirmed live — the whole baseline was re-read off
+`https://mashov.mitya.dev/auth/sign-in` before this round started.
+
+## The finding behind the findings: every new issue is the round-2 CSP
+
+There was no CSP before round 2, so no scanner could complain about its
+contents. Six of the report's findings are new, and five of them are about the
+policy itself:
+
+| Finding | What it actually is |
+|---|---|
+| HIGH `script-src 'unsafe-inline'` | ADR-0049's deliberate debt — accepted on a premise that was false when written |
+| MED CSP violation (beacon blocked) | A 9-month-old Cloudflare edge injection the repo cannot see |
+| LOW resource load failed | The same beacon, counted twice |
+| MED `style-src 'unsafe-inline'` | Load-bearing: dynamic `style` attributes and `srcdoc` `<style>` blocks |
+| INFO `default-src` not `'none'` | Genuine, cheap tightening |
+| INFO HSTS no `preload` | Already-settled refusal (an apex-wide commitment) |
+
+## Verdicts
+
+| Finding | Severity | Verdict | Evidence |
+|---|---|---|---|
+| `script-src 'unsafe-inline'` | **high** | **Fixed — at the premise, not just the directive** | ADR-0049 said `dangerouslySetInnerHTML` "appears twice, both with content this repo generates". `git grep` at `dc583d1` finds **five**, three of them school-authored HTML through DOMPurify. Per-request nonce; see ADR-0051 |
+| CSP violation — beacon refused | medium | **Fixed at the real cause: the injector, not the policy** | Cloudflare Web Analytics has injected `static.cloudflareinsights.com/beacon.min.js` at the edge since 2026-03-20. Turned off for this host only; see below |
+| Resource load failed | low | **Same beacon** | One cause, two findings |
+| `style-src 'unsafe-inline'` | medium | **Open, with evidence** | Dynamic `style` attributes (`SyncingPageClient.tsx:259`, `TimetableDayAgenda.tsx:137`, `TimetableWeekGrid.tsx:61`) are unhashable by construction, and `blob-actions.ts` builds `srcdoc` documents whose `<style>` blocks inherit this policy. Its own change — ADR-0051 |
+| `default-src` not `'none'` | info | **Fixed** | `default-src 'none'` plus an explicit `media-src 'none'`. `default-src` is a fallback, so `'self'` was a standing permission for every directive nobody named |
+| HSTS without `preload` | info | **Refused, unchanged** | Submitting `mitya.dev` to the preload list binds all 15+ subdomains, two of them unproxied. Not this app's commitment to make |
+| No real 404 | low | **Dismissed, unchanged — re-measured** | Still a gate artifact, re-measured 2026-12-18 (below) |
+| Render-blocking `polyfills.js` | low | **Dismissed, unchanged** | Still `noModule`; still never fetched by a browser that can run this app |
+| Too many JS files | info | **Dismissed, unchanged** | 16 unique `/_next/static/*.js` over HTTP/2, 2026-12-18 |
+| Brotli not used | info | **Dismissed — re-measured, fourth time** | Net **+207 bytes** across all 16 files. Numbers below |
+| Cross-Origin-Embedder-Policy | info | **Omitted, unchanged** | No cross-origin isolation need. ADR-0049 |
+
+## The beacon: an injector the repo cannot see
+
+The scan's CSP-violation finding is not about our policy being wrong. Zone
+`mitya.dev` has Web Analytics with `auto_install: true` and a single rule
+`host: *` / `paths: *`, created **2026-03-20**. Cloudflare injects the beacon
+into HTML at the edge, the round-2 CSP (shipped 2026-12-17) refuses it, and Web
+Analytics has collected nothing since — **silently**, which is the same failure
+mode round 1 predicted for a pinned GA collection host.
+
+It is easy to miss because injection keys off the **`Accept` header**:
+
+```bash
+curl -sS                          https://mashov.mitya.dev/auth/sign-in | grep -c cloudflareinsights  # 0
+curl -sS -H 'Accept: text/html'   https://mashov.mitya.dev/auth/sign-in | grep -c cloudflareinsights  # 1  ← before
+```
+
+### Fixed with a Configuration Rule, not a Web Analytics rule
+
+The intent was an exclusive Web Analytics rule for `mashov.mitya.dev`, leaving
+the rest of the zone tracked. **That is not possible on this plan** — the
+ruleset caps at one rule, reproduced twice:
+
+```bash
+cf rum rules create     29b5af13-… --body '{"host":"mashov.mitya.dev",…,"inclusive":false}'
+cf rum rules bulk-create --ruleset-id 29b5af13-… --rules '[…two rules…]'
+# both: [10012] web_analytics.configuration.api.maxRulesError · 409 Conflict
+```
+
+Cloudflare's own documentation names the alternative: *"Configuration rules have
+precedence over any Web Analytics rules."* So the exclusion is a **zone
+Configuration Rule** in the `http_config_settings` phase — which had no
+entrypoint ruleset at all, so nothing was overwritten:
+
+```bash
+cf rulesets account-rulesets phases get http_config_settings -z 63687f9d…
+# [10003] could not find entrypoint ruleset  ← empty before
+
+cf rulesets account-rulesets phases update http_config_settings -z 63687f9d… --body '{
+  "name": "default",
+  "rules": [{ "action": "set_config",
+              "expression": "(http.host eq \"mashov.mitya.dev\")",
+              "action_parameters": { "disable_rum": true } }] }'
+# ruleset 694e235d0efd41e3856f5311b8f271d1 · rule 1f0b2ab0190e47e590a1d6fa1319222d
+```
+
+Re-measured, and deliberately on both hosts, because "host only" is the whole
+point:
+
+```bash
+curl -sS -H 'Accept: text/html' https://mashov.mitya.dev/auth/sign-in | grep -c cloudflareinsights  # 0  ← after
+curl -sS -H 'Accept: text/html' https://mitya.dev/                    | grep -c cloudflareinsights  # 1  ← still tracked
+```
+
+**Why remove it rather than allowlist it.** The app already runs GA4, so the
+beacon is duplicate telemetry; and the Web Analytics beacon has no documented
+nonce propagation (only the challenge platform and JS Detections do), so under
+the nonce it would need its host on `script-src` anyway — re-widening the
+directive this round tightened, for telemetry we already have.
+
+**It is a class, not an instance.** Rocket Loader and Email Obfuscation are both
+`off`, so Web Analytics was the only edge injector today. Anything Cloudflare
+injects is invisible to the repo's unit tests and to the compose stack; this is
+the second round running in which the live zone held something no test could
+see.
+
+## The dismissals, re-measured 2026-12-18
+
+### "No real 404" — still the gate
+
+```bash
+curl -o /dev/null -w "%{http_code} -> %{redirect_url}\n" https://mashov.mitya.dev/this-path-does-not-exist
+# 307 -> https://mashov.mitya.dev/auth/sign-in?next=%2Fthis-path-does-not-exist
+curl -o /dev/null -w "%{http_code}\n" "https://mashov.mitya.dev/auth/sign-in?next=%2Fthis-path-does-not-exist"
+# 200
+```
+
+Round 2 added the real `not-found.tsx` and `error.tsx`. An anonymous scanner
+still cannot reach either.
+
+### Brotli, measured a fourth time — and the first time it is mixed
+
+```
+/_next/static/chunks/1255-….js   br=45221  gzip=46708   -1487   ← brotli wins
+/_next/static/chunks/2619-….js   br=3448   gzip=3388      +60
+/_next/static/chunks/3455-….js   br=5289   gzip=5052     +237
+/_next/static/chunks/3674-….js   br=7795   gzip=7646     +149
+all 16 files                     br=187132 gzip=186925   +207   ← net, 0.1% worse
+```
+
+Brotli is genuinely better on the one large chunk and worse on every small one,
+which is the clearest form yet of the same explanation: Cloudflare recompresses
+at a low quality setting while Next's own gzip is level 6+, and the recompression
+only pays off once a file is big enough. Net across the page it is still worse,
+the zone's `brotli` setting is already `on`, and the edge serves `gzip` anyway
+(`content-encoding: gzip`, `cf-cache-status: HIT`). Nothing to do, fourth time.
+
+### `noModule`, COEP, HSTS `preload` — unchanged
+
+```bash
+grep -c noModule <(curl -sS -H 'Accept: text/html' https://mashov.mitya.dev/auth/sign-in)   # 1
+curl -sSD - -o /dev/null https://mashov.mitya.dev/auth/sign-in | grep -i cross-origin-embedder  # absent
+curl -sSD - -o /dev/null https://mashov.mitya.dev/auth/sign-in | grep -i strict-transport
+# strict-transport-security: max-age=31536000; includeSubDomains   ← no preload, on purpose
+```
+
+## Found while fixing, round 3
+
+- **A dynamic render moves the font preloads into a `Link:` response header.**
+  `fonts.spec.ts:35` caught the change on the first full e2e run — two
+  `<link rel="preload" as="font">` expected in the HTML, zero received — and it
+  was first written up here and in ADR-0051 as a *regression*. It is not: the
+  same two entries (hebrew 7336 B, latin 22056 B; latin-ext still excluded) come
+  back as `Link: …; rel=preload; as="font"`, which browsers act on earlier than
+  a `<head>` tag because the header precedes the first body byte. Corrected
+  before merge; `fonts.spec.ts` keeps its original assertion and reads the
+  header. **The lesson is the one this file keeps relearning**: a test failing
+  is evidence that something moved, not evidence of what it cost.
+- **`/favicon.ico` was an anonymous HTML document with no CSP.** Found by review,
+  not by the suite — no spec requested it. `config.matcher` excluded it, which
+  was harmless while `next.config.ts` sent the policy on `/:path*`; once
+  middleware owned the header it was a 404 rendered **through the root layout**
+  (there is no `favicon.ico` file, only `favicon.svg`) carrying no policy, and
+  with nothing overwriting the inbound `content-security-policy` request header
+  Next reads its nonce from. Measured: 26 injected `<script>` tags stamped with a
+  client-supplied nonce. The matcher now excludes only `_next/static` and
+  `_next/image`, and an e2e case covers it.
+- **Next trusts an inbound `content-security-policy` request header.** It is how
+  the nonce reaches the renderer, which means a client could otherwise choose
+  the nonce. `middleware.ts` overwrites it before any branch;
+  `middleware.test.ts` asserts that specifically.
+- **`global-error.tsx` and the admin surface's missing `<main>`** — both still
+  open, both carried over from round 2, unchanged by this round.
+
+## What a fourth report will still say, by design
+
+- **"No real 404"** and **"Render-Blocking Resource"** — unchanged from round 2's
+  list, for the same two reasons.
+- **`style-src 'unsafe-inline'`** — genuine, and its own piece of work.
+- **HSTS without `preload`** — an apex-wide commitment this app does not get to
+  make for 15 subdomains.

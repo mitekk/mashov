@@ -27,6 +27,13 @@ function subsetSizes(): Record<'hebrew' | 'latin' | 'latinExt', number> {
  *     of the production bundle while still working in dev.
  *  2. The preload set regressing. #32 corrected it from `latin` alone -- which
  *     renders almost nothing in a `lang="he" dir="rtl"` app -- to hebrew+latin.
+ *     READ OFF THE `Link:` RESPONSE HEADER since ADR-0051, not off a `<head>`
+ *     tag. The root layout reads `headers()` for the CSP nonce, so every page
+ *     route renders dynamically, and under a dynamic render Next emits these
+ *     as `Link: …; rel=preload; as="font"` instead of markup. Same two files,
+ *     same exclusion of latin-ext, and acted on EARLIER by the browser -- the
+ *     header precedes the first body byte. The guarantee did not change; only
+ *     where to look for it did.
  *  3. The `Assistant Fallback` shim winning. That face is `src: local("Arial")`
  *     with no unicode-range, so it matches every glyph; if it ever outranks a
  *     real face, text renders in size-adjusted Arial with no error anywhere.
@@ -44,17 +51,24 @@ test.describe('Assistant font delivery', () => {
     try {
       const response = await anon.get(SIGN_IN);
       expect(response.ok()).toBeTruthy();
-      const html = await response.text();
 
-      const preloads = html.match(/<link[^>]*as="font"[^>]*>/g) ?? [];
+      // THE `Link:` RESPONSE HEADER, not the HTML. Under the dynamic render
+      // ADR-0051's nonce requires, Next emits font preloads as header entries
+      // rather than `<head>` tags. Playwright joins repeated headers with ', ',
+      // and each entry itself contains ';'-separated parameters, so the split
+      // is on the `<url>` that starts every entry.
+      const link = response.headers()['link'] ?? '';
+      const preloads = link
+        .split(/,\s*(?=<)/)
+        .filter((entry) => /as="?font"?/.test(entry));
       expect(preloads, 'hebrew + latin, never latin-ext').toHaveLength(2);
 
-      for (const link of preloads) {
-        expect(link).toContain('rel="preload"');
-        expect(link).toContain('/_next/static/media/');
-        expect(link).toContain('crossorigin');
+      for (const entry of preloads) {
+        expect(entry).toContain('rel=preload');
+        expect(entry).toContain('/_next/static/media/');
+        expect(entry).toContain('crossorigin');
         // Never fonts.gstatic.com -- the point of ADR-0043 is that we serve these.
-        expect(link).not.toContain('gstatic');
+        expect(entry).not.toContain('gstatic');
       }
 
       // Identify which subset each preloaded file actually is, by byte size
@@ -67,8 +81,8 @@ test.describe('Assistant font delivery', () => {
       ).toBe(3);
 
       const served: number[] = [];
-      for (const link of preloads) {
-        const href = /href="([^"]+)"/.exec(link)?.[1];
+      for (const entry of preloads) {
+        const href = /<([^>]+)>/.exec(entry)?.[1];
         expect(href).toBeTruthy();
         const font = await anon.get(href as string);
         // Must 200 for a signed-out visitor: middleware auth-gates /public,

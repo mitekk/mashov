@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
 import localFont from 'next/font/local';
 import { GoogleAnalytics } from '@next/third-parties/google';
 import './globals.css';
@@ -172,7 +173,31 @@ const jsonLd = {
   },
 };
 
-export default function RootLayout({ children }: RootLayoutProps) {
+/**
+ * The root layout is `async` and reads `headers()`, which is what pays for the
+ * nonce.
+ *
+ * `middleware.ts` mints a nonce per request and forwards it as `x-nonce`. Next
+ * finds it by itself for the scripts IT injects -- it parses the
+ * `content-security-policy` request header -- but the three below are written
+ * here by hand, so they need the raw value.
+ *
+ * ACCEPTED COST, measured rather than assumed: reading `headers()` here opts
+ * every route that uses this layout out of static generation -- 15 of the 17
+ * entries in `.next/prerender-manifest.json`. `/sitemap.xml` and
+ * `/opengraph-image` do not use the root layout and keep their prerender, so
+ * the OG card still comes off a cached render. `/auth/sign-in` loses
+ * `x-nextjs-cache: HIT`; it is already `cf-cache-status: DYNAMIC` and
+ * `no-store`, so nothing is lost at the edge, only Next's own full-route cache.
+ * These shells are thin wrappers around client components. See ADR-0051.
+ */
+export default async function RootLayout({ children }: RootLayoutProps) {
+  // `?? undefined` and not `?? ''`: an empty `nonce` attribute matches no
+  // source in the policy, so the tag would be refused with a value that LOOKS
+  // present. Omitting it fails the same way but reads as missing, which is what
+  // it is -- and in the one place middleware does not run (a `next build`
+  // prerender), there is no policy to satisfy either.
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
   const themeBootstrap = `
     (() => {
       try {
@@ -209,8 +234,9 @@ export default function RootLayout({ children }: RootLayoutProps) {
   return (
     <html lang="he" dir="rtl" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
         <script
+          nonce={nonce}
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
@@ -218,7 +244,7 @@ export default function RootLayout({ children }: RootLayoutProps) {
       <body className={fontClasses}>
         <Providers>{children}</Providers>
         {process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID && (
-          <GoogleAnalytics gaId={process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID} />
+          <GoogleAnalytics gaId={process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID} nonce={nonce} />
         )}
       </body>
     </html>
